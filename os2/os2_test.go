@@ -5,12 +5,14 @@ package os2
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 )
 
 func FuzzOS2(f *testing.F) {
+	f.Add((&Info{IsWWS: true, OpticalSize: OpticalSize{Lower: 120, Upper: 200}}).Encode())
 	f.Fuzz(func(t *testing.T, in []byte) {
 		i1, err := Read(bytes.NewReader(in))
 		if err != nil {
@@ -40,5 +42,128 @@ func TestWinMetricsUnsigned(t *testing.T) {
 	if got.WinAscent != 40000 || got.WinDescent != 65535 {
 		t.Errorf("got WinAscent %d, WinDescent %d; want 40000, 65535",
 			got.WinAscent, got.WinDescent)
+	}
+}
+
+func TestOpticalSizeRoundTrip(t *testing.T) {
+	info := &Info{
+		Vendor:      "ABCD",
+		IsWWS:       true,
+		OpticalSize: OpticalSize{Lower: 80, Upper: 240},
+	}
+	got, err := Read(bytes.NewReader(info.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(info, got); diff != "" {
+		t.Errorf("round trip failed (-want +got):\n%s", diff)
+	}
+}
+
+// With the zero value, and with AllSizes, the table has version 4 and reads
+// back as AllSizes, the range from 0 to 0xFFFF.
+func TestOpticalSizeUnrestricted(t *testing.T) {
+	want := OpticalSize{Lower: 0, Upper: 0xFFFF}
+	for _, size := range []OpticalSize{{}, {Lower: 0, Upper: 0xFFFF}} {
+		data := (&Info{OpticalSize: size}).Encode()
+		if version := uint16(data[0])<<8 | uint16(data[1]); version != 4 {
+			t.Errorf("%v: version = %d, want 4", size, version)
+		}
+		got, err := Read(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, got.OpticalSize); diff != "" {
+			t.Errorf("%v: optical size (-want +got):\n%s", size, diff)
+		}
+		if got.IsWWS {
+			t.Errorf("%v: unexpected WWS flag", size)
+		}
+	}
+}
+
+// checkReadWriteRead checks that data can be read and that a read-write-read
+// cycle is stable.
+func checkReadWriteRead(t *testing.T, data []byte) {
+	t.Helper()
+	i1, err := Read(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i2, err := Read(bytes.NewReader(i1.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(i1, i2); diff != "" {
+		t.Errorf("round trip failed (-want +got):\n%s", diff)
+	}
+}
+
+func TestOpticalSizeMalformed(t *testing.T) {
+	cases := []OpticalSize{
+		{Lower: 100, Upper: 100},
+		{Lower: 200, Upper: 100},
+		{Lower: 0, Upper: 0},
+		{Lower: 0, Upper: 1},
+	}
+	for _, c := range cases {
+		checkReadWriteRead(t, (&Info{OpticalSize: c}).Encode())
+	}
+}
+
+// A table which ends inside a group of fields can be read.
+func TestTruncated(t *testing.T) {
+	data := (&Info{
+		Vendor:      "ABCD",
+		WeightClass: 700,
+		OpticalSize: OpticalSize{Lower: 80, Upper: 240},
+	}).Encode()
+	for n := binary.Size(&v0Data{}); n < len(data); n++ {
+		checkReadWriteRead(t, data[:n])
+	}
+}
+
+// oldVersion returns data, which must be a version 4 table, as a table of the
+// given older version.
+func oldVersion(data []byte, version uint16) []byte {
+	n := binary.Size(&v0Data{}) + binary.Size(&v0MsData{})
+	if version >= 1 {
+		n += 8 // code page range
+	}
+	if version >= 2 {
+		n = len(data)
+	}
+	data = bytes.Clone(data[:n])
+	binary.BigEndian.PutUint16(data, version)
+	return data
+}
+
+// A version 1 table has a code page range.
+func TestVersion1CodePageRange(t *testing.T) {
+	info := &Info{CodePageRange: 1<<0 | 1<<20 | 1<<40}
+	got, err := Read(bytes.NewReader(oldVersion(info.Encode(), 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CodePageRange != info.CodePageRange {
+		t.Errorf("CodePageRange = %x, want %x", got.CodePageRange, info.CodePageRange)
+	}
+}
+
+// The fsType bits 8 and 9 are defined from version 2 on.
+func TestEmbeddingBits(t *testing.T) {
+	data := (&Info{PermNoSubsetting: true, PermOnlyBitmap: true}).Encode()
+	for _, tc := range []struct {
+		version uint16
+		want    bool
+	}{{1, false}, {2, true}, {4, true}} {
+		got, err := Read(bytes.NewReader(oldVersion(data, tc.version)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.PermNoSubsetting != tc.want || got.PermOnlyBitmap != tc.want {
+			t.Errorf("version %d: no subsetting %t, only bitmap %t, want %t",
+				tc.version, got.PermNoSubsetting, got.PermOnlyBitmap, tc.want)
+		}
 	}
 }

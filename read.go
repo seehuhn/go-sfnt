@@ -373,6 +373,10 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		info.FamilyName = nameTable.Family
 		info.Subfamily = nameTable.Subfamily
 		info.FullName = nameTable.FullName
+		info.TypographicFamily = nameTable.TypographicFamily
+		info.TypographicSubfamily = nameTable.TypographicSubfamily
+		info.WWSFamily = nameTable.WWSFamily
+		info.WWSSubfamily = nameTable.WWSSubfamily
 	}
 	if info.FamilyName == "" && fontInfo != nil {
 		info.FamilyName = fontInfo.FamilyName
@@ -435,6 +439,9 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 	}
 	if os2Info != nil {
 		info.PermUse = os2Info.PermUse
+		info.OpticalSize = os2Info.OpticalSize
+	} else {
+		info.OpticalSize = os2.AllSizes
 	}
 
 	if cff2Font != nil {
@@ -535,6 +542,9 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 
 	if os2Info != nil {
 		info.IsOblique = os2Info.IsOblique
+		// WWS names show that the family and subfamily names do not
+		// follow the WWS model, whatever the flag claims
+		info.IsWWS = os2Info.IsWWS && info.WWSFamily == "" && info.WWSSubfamily == ""
 	}
 
 	if os2Info != nil {
@@ -669,8 +679,9 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 	info.Gpos = info.Gpos.LimitMarkFilteringSets(numSets)
 
 	// Variation tables.  fvar is the gate: without it (or with no axes) the
-	// font is not variable and the remaining tables are skipped.  Each table
-	// is dropped silently on its own parse error; the font still loads.
+	// font is not variable and the remaining variation tables are skipped.
+	// Each table is dropped silently on its own parse error; the font still
+	// loads.
 	if dir.Has("fvar") {
 		fvarFd, err := dir.TableReader(rr, "fvar")
 		if err == nil {
@@ -714,24 +725,6 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		if info.Avar != nil && info.Avar.IsSupported() && len(info.Avar.SegmentMaps) != axisCount {
 			info.Avar = nil
 		}
-
-		if dir.Has("STAT") {
-			statFd, err := dir.TableReader(rr, "STAT")
-			if err == nil {
-				info.Stat, err = stat.Read(statFd, budget)
-				if err != nil {
-					info.Stat = nil
-				}
-			}
-		}
-		if info.Stat != nil && nameTable != nil {
-			resolveStatNames(info.Stat, nameTable)
-		}
-
-		// canonicalize the NameID fields so they match what Write would
-		// assign; this keeps read-write-read round trips stable even when
-		// the file's stored IDs use a different numbering.
-		canonicalizeVariationNames(info.Fvar, info.Stat)
 
 		// gvar applies only to glyf outlines
 		_, isGlyf := info.Outlines.(*glyf.Outlines)
@@ -794,6 +787,25 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 			}
 		}
 	}
+
+	// STAT does not depend on fvar, so a static font can carry it too
+	if dir.Has("STAT") {
+		statFd, err := dir.TableReader(rr, "STAT")
+		if err == nil {
+			info.Stat, err = stat.Read(statFd, budget)
+			if err != nil {
+				info.Stat = nil
+			}
+		}
+	}
+	if info.Stat != nil && nameTable != nil {
+		resolveStatNames(info.Stat, nameTable)
+	}
+
+	// canonicalize the NameID fields so they match what Write would assign;
+	// this keeps read-write-read round trips stable even when the file's
+	// stored IDs use a different numbering.
+	canonicalizeVariationNames(info.Fvar, info.Stat)
 
 	return info, nil
 }
@@ -876,7 +888,11 @@ func resolveStatNames(t *stat.Table, nameTable *name.Table) {
 			v.Name = nameTable.Get(name.ID(v.NameID))
 		}
 	}
-	t.ElidedFallbackName = nameTable.Get(name.ID(t.ElidedFallbackNameID))
+	// ID 0 is the copyright notice, which version 1.0 tables imply by
+	// having no elided fallback name
+	if t.ElidedFallbackNameID != 0 {
+		t.ElidedFallbackName = nameTable.Get(name.ID(t.ElidedFallbackNameID))
+	}
 }
 
 func getNameTableVersion(t *name.Table) (head.Version, bool) {

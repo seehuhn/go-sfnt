@@ -19,6 +19,7 @@ import (
 	"seehuhn.de/go/sfnt"
 	"seehuhn.de/go/sfnt/avar"
 	"seehuhn.de/go/sfnt/cff"
+	"seehuhn.de/go/sfnt/fvar"
 	"seehuhn.de/go/sfnt/glyf"
 	"seehuhn.de/go/sfnt/glyph"
 	"seehuhn.de/go/sfnt/internal/debug"
@@ -265,9 +266,46 @@ func TestInstantiateReceiverUnmodified(t *testing.T) {
 	}
 }
 
+// instanceNames holds the family and style names of a font.
+type instanceNames struct {
+	Family, Subfamily, Full, TypoFamily, TypoSubfamily, WWSFamily, WWSSubfamily string
+}
+
+func namesOf(f *sfnt.Font) instanceNames {
+	return instanceNames{
+		f.FamilyName, f.Subfamily, f.FullName,
+		f.TypographicFamily, f.TypographicSubfamily, f.WWSFamily, f.WWSSubfamily,
+	}
+}
+
+// styleFlags holds the style-linking flags of a font.
+type styleFlags struct {
+	Regular, Bold, Italic, Oblique bool
+}
+
+func flagsOf(f *sfnt.Font) styleFlags {
+	return styleFlags{f.IsRegular, f.IsBold, f.IsItalic, f.IsOblique}
+}
+
+// varFontWithAxis returns the debug variable font with its second axis
+// replaced by ax and with the given named instances.
+func varFontWithAxis(ax fvar.Axis, instances ...fvar.Instance) *sfnt.Font {
+	f := debug.MakeVarFont()
+	f.Fvar.Axes[1] = ax
+	f.Fvar.Instances = instances
+	return f
+}
+
 func TestInstantiateNaming(t *testing.T) {
+	// A named instance outside the four basic styles keeps its full style
+	// name in the typographic names, and the other words of the style move
+	// into the four-style family name.  The family is the typographic family
+	// of the variable font, not the four-style family of its default instance.
 	t.Run("named-instance", func(t *testing.T) {
 		f := debug.MakeVarFont()
+		f.FamilyName = "QuireVar Light"
+		f.TypographicFamily = "QuireVar"
+		f.TypographicSubfamily = "Light"
 		inst, err := f.Instantiate(map[string]float64{"wght": 700, "wdth": 75})
 		if err != nil {
 			t.Fatal(err)
@@ -275,38 +313,167 @@ func TestInstantiateNaming(t *testing.T) {
 		if got := inst.FontName; got != "QuireVar-BoldNarrow" {
 			t.Errorf("PostScriptName = %q, want QuireVar-BoldNarrow", got)
 		}
-		// the instance names the style it pins, and the full name follows from
-		// the family and that style
-		if got := inst.Subfamily; got != "Bold Narrow" {
-			t.Errorf("Subfamily = %q, want %q", got, "Bold Narrow")
+		want := instanceNames{
+			Family:        "QuireVar Narrow",
+			Subfamily:     "Bold",
+			Full:          "QuireVar Bold Narrow",
+			TypoFamily:    "QuireVar",
+			TypoSubfamily: "Bold Narrow",
 		}
-		if got := inst.FullName; got != "QuireVar Bold Narrow" {
-			t.Errorf("FullName = %q, want %q", got, "QuireVar Bold Narrow")
+		if diff := cmp.Diff(want, namesOf(inst)); diff != "" {
+			t.Errorf("names (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(styleFlags{Bold: true}, flagsOf(inst)); diff != "" {
+			t.Errorf("style flags (-want +got):\n%s", diff)
 		}
 	})
 
-	// A style of "Regular" adds nothing to the family name, so the full name is
-	// the family name on its own.
-	t.Run("regular-instance", func(t *testing.T) {
+	// The names of a four-style instance need no typographic names.
+	t.Run("four-style-instance", func(t *testing.T) {
 		f := debug.MakeVarFont()
-		f.Fvar.Instances[0].Name = "Regular"
-		inst, err := f.Instantiate(map[string]float64{
-			"wght": f.Fvar.Instances[0].Coordinates[0],
-			"wdth": f.Fvar.Instances[0].Coordinates[1],
-		})
+		f.Fvar.Instances = []fvar.Instance{
+			{Coordinates: []float64{400, 100}, PostScriptNameID: 0xFFFF, Name: "Regular"},
+			{Coordinates: []float64{700, 100}, PostScriptNameID: 0xFFFF, Name: "Bold"},
+		}
+		for _, tc := range []struct {
+			wght  float64
+			want  instanceNames
+			flags styleFlags
+		}{
+			{400, instanceNames{Family: "QuireVar", Subfamily: "Regular", Full: "QuireVar"}, styleFlags{Regular: true}},
+			{700, instanceNames{Family: "QuireVar", Subfamily: "Bold", Full: "QuireVar Bold"}, styleFlags{Bold: true}},
+		} {
+			inst, err := f.Instantiate(map[string]float64{"wght": tc.wght})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.want, namesOf(inst)); diff != "" {
+				t.Errorf("wght %g: names (-want +got):\n%s", tc.wght, diff)
+			}
+			if diff := cmp.Diff(tc.flags, flagsOf(inst)); diff != "" {
+				t.Errorf("wght %g: style flags (-want +got):\n%s", tc.wght, diff)
+			}
+		}
+	})
+
+	// An instance outside the four basic styles has the four-style subfamily
+	// "Regular", but is not the regular style.
+	t.Run("qualified-regular", func(t *testing.T) {
+		f := debug.MakeVarFont()
+		f.Fvar.Instances = []fvar.Instance{
+			{Coordinates: []float64{300, 75}, PostScriptNameID: 0xFFFF, Name: "Light Narrow"},
+		}
+		inst, err := f.Instantiate(map[string]float64{"wght": 300, "wdth": 75})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := inst.Subfamily; got != "Regular" {
-			t.Errorf("Subfamily = %q, want %q", got, "Regular")
+		want := instanceNames{
+			Family:        "QuireVar Light Narrow",
+			Subfamily:     "Regular",
+			Full:          "QuireVar Light Narrow",
+			TypoFamily:    "QuireVar",
+			TypoSubfamily: "Light Narrow",
 		}
-		if got := inst.FullName; got != "QuireVar" {
-			t.Errorf("FullName = %q, want %q", got, "QuireVar")
+		if diff := cmp.Diff(want, namesOf(inst)); diff != "" {
+			t.Errorf("names (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(styleFlags{}, flagsOf(inst)); diff != "" {
+			t.Errorf("style flags (-want +got):\n%s", diff)
+		}
+	})
+
+	// The ital and slnt axes determine the italic and oblique flags, and the
+	// four-style name agrees with them.
+	t.Run("slope-axes", func(t *testing.T) {
+		ital := varFontWithAxis(fvar.Axis{Tag: "ital", Min: 0, Default: 0, Max: 1, Name: "Italic"},
+			fvar.Instance{Coordinates: []float64{700, 1}, PostScriptNameID: 0xFFFF, Name: "Bold Italic"})
+		slnt := varFontWithAxis(fvar.Axis{Tag: "slnt", Min: -12, Default: 0, Max: 0, Name: "Slant"},
+			fvar.Instance{Coordinates: []float64{600, -12}, PostScriptNameID: 0xFFFF, Name: "Semibold Oblique"})
+		for _, tc := range []struct {
+			f      *sfnt.Font
+			coords map[string]float64
+			want   instanceNames
+			flags  styleFlags
+		}{
+			{
+				ital, map[string]float64{"wght": 700, "ital": 1},
+				instanceNames{Family: "QuireVar", Subfamily: "Bold Italic", Full: "QuireVar Bold Italic"},
+				styleFlags{Bold: true, Italic: true},
+			},
+			{
+				slnt, map[string]float64{"wght": 600, "slnt": -12},
+				instanceNames{
+					Family: "QuireVar Semibold", Subfamily: "Italic", Full: "QuireVar Semibold Oblique",
+					TypoFamily: "QuireVar", TypoSubfamily: "Semibold Oblique",
+				},
+				styleFlags{Italic: true, Oblique: true},
+			},
+		} {
+			inst, err := tc.f.Instantiate(tc.coords)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.want, namesOf(inst)); diff != "" {
+				t.Errorf("%v: names (-want +got):\n%s", tc.coords, diff)
+			}
+			if diff := cmp.Diff(tc.flags, flagsOf(inst)); diff != "" {
+				t.Errorf("%v: style flags (-want +got):\n%s", tc.coords, diff)
+			}
+		}
+	})
+
+	// Without an axis which determines a flag, the instance keeps the flag of
+	// the variable font, and all style names mention the style.
+	t.Run("inherited-flags", func(t *testing.T) {
+		italic := debug.MakeVarFont()
+		italic.IsItalic = true
+		bold := debug.MakeVarFont()
+		bold.Fvar.Axes[0].Tag = "XWGT"
+		bold.Fvar.Instances = []fvar.Instance{
+			{Coordinates: []float64{400, 75}, PostScriptNameID: 0xFFFF, Name: "Narrow"},
+		}
+		bold.IsBold = true
+		for _, tc := range []struct {
+			f      *sfnt.Font
+			coords map[string]float64
+			want   instanceNames
+			flags  styleFlags
+		}{
+			{
+				italic, map[string]float64{"wght": 700, "wdth": 75},
+				instanceNames{
+					Family: "QuireVar Narrow", Subfamily: "Bold Italic", Full: "QuireVar Bold Narrow Italic",
+					TypoFamily: "QuireVar", TypoSubfamily: "Bold Narrow Italic",
+				},
+				styleFlags{Bold: true, Italic: true},
+			},
+			{
+				bold, map[string]float64{"XWGT": 400, "wdth": 75},
+				instanceNames{
+					Family: "QuireVar Narrow", Subfamily: "Bold", Full: "QuireVar Bold Narrow",
+					TypoFamily: "QuireVar", TypoSubfamily: "Bold Narrow",
+				},
+				styleFlags{Bold: true},
+			},
+		} {
+			inst, err := tc.f.Instantiate(tc.coords)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.want, namesOf(inst)); diff != "" {
+				t.Errorf("%v: names (-want +got):\n%s", tc.coords, diff)
+			}
+			if diff := cmp.Diff(tc.flags, flagsOf(inst)); diff != "" {
+				t.Errorf("%v: style flags (-want +got):\n%s", tc.coords, diff)
+			}
 		}
 	})
 
 	t.Run("generated", func(t *testing.T) {
 		f := debug.MakeVarFont()
+		f.FamilyName = "QuireVar Light"
+		f.TypographicFamily = "QuireVar"
+		f.TypographicSubfamily = "Light"
 		inst, err := f.Instantiate(map[string]float64{"wght": 650})
 		if err != nil {
 			t.Fatal(err)
@@ -314,13 +481,90 @@ func TestInstantiateNaming(t *testing.T) {
 		if got := inst.FontName; got != "QuireVar_650wght_100wdth" {
 			t.Errorf("PostScriptName = %q, want QuireVar_650wght_100wdth", got)
 		}
-		// nowhere near a named instance, so the variable font's own style names
-		// must not carry over
-		if got := inst.Subfamily; got != "" {
-			t.Errorf("Subfamily = %q, want %q", got, "")
+		// no named instance and no STAT label for wght 650: the style is
+		// composed from the coordinate and the label of wdth 100, and the
+		// variable font's own style names do not carry over
+		want := instanceNames{
+			Family:        "QuireVar 650wght Normal",
+			Subfamily:     "Regular",
+			Full:          "QuireVar 650wght Normal",
+			TypoFamily:    "QuireVar",
+			TypoSubfamily: "650wght Normal",
 		}
-		if got := inst.FullName; got != "" {
-			t.Errorf("FullName = %q, want %q", got, "")
+		if diff := cmp.Diff(want, namesOf(inst)); diff != "" {
+			t.Errorf("names (-want +got):\n%s", diff)
+		}
+		if inst.IsRegular {
+			t.Error("generated instance claims to be the regular style")
+		}
+	})
+
+	// The WWS flag survives only if every axis is a WWS axis.  A face outside
+	// the WWS model keeps its WWS family across such axes, but the style name
+	// of an instance can carry qualifiers for any other axis, so there the
+	// WWS names of the variable font do not describe it.
+	t.Run("wws", func(t *testing.T) {
+		wws := debug.MakeVarFont()
+		wws.IsWWS = true
+		caption := debug.MakeVarFont()
+		caption.WWSFamily = "QuireVar Caption"
+		caption.WWSSubfamily = "Regular"
+		opsz := varFontWithAxis(fvar.Axis{Tag: "opsz", Min: 6, Default: 12, Max: 72, Name: "Optical Size"},
+			fvar.Instance{Coordinates: []float64{400, 6}, PostScriptNameID: 0xFFFF, Name: "Caption"})
+		opsz.WWSFamily = "QuireVar Caption"
+		opsz.WWSSubfamily = "Regular"
+		// a WWS subfamily without a WWS family names nothing
+		noFamily := debug.MakeVarFont()
+		noFamily.WWSSubfamily = "Regular"
+		for _, tc := range []struct {
+			f                 *sfnt.Font
+			coords            map[string]float64
+			want              bool
+			family, subfamily string
+		}{
+			{wws, map[string]float64{"wght": 700, "wdth": 75}, true, "", ""},
+			{caption, map[string]float64{"wght": 700, "wdth": 75}, false, "QuireVar Caption", "Bold Narrow"},
+			{opsz, map[string]float64{"opsz": 6}, false, "", ""},
+			{noFamily, map[string]float64{"wght": 700, "wdth": 75}, false, "", ""},
+		} {
+			inst, err := tc.f.Instantiate(tc.coords)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inst.IsWWS != tc.want {
+				t.Errorf("%v: IsWWS = %t, want %t", tc.coords, inst.IsWWS, tc.want)
+			}
+			if inst.WWSFamily != tc.family || inst.WWSSubfamily != tc.subfamily {
+				t.Errorf("%v: WWS names %q, %q, want %q, %q", tc.coords,
+					inst.WWSFamily, inst.WWSSubfamily, tc.family, tc.subfamily)
+			}
+		}
+	})
+
+	// The variable font's range of optical sizes does not describe an
+	// instance with a pinned opsz axis, but applies to every instance of a font
+	// without one.
+	t.Run("optical-size", func(t *testing.T) {
+		size := os2.OpticalSize{Lower: 120, Upper: 1440}
+		plain := debug.MakeVarFont()
+		plain.OpticalSize = size
+		opsz := varFontWithAxis(fvar.Axis{Tag: "opsz", Min: 6, Default: 12, Max: 72, Name: "Optical Size"})
+		opsz.OpticalSize = size
+
+		inst, err := plain.Instantiate(map[string]float64{"wght": 700})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(size, inst.OpticalSize); diff != "" {
+			t.Errorf("optical size (-want +got):\n%s", diff)
+		}
+		inst, err = opsz.Instantiate(map[string]float64{"opsz": 8})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := os2.AllSizes
+		if diff := cmp.Diff(want, inst.OpticalSize); diff != "" {
+			t.Errorf("pinned opsz axis: optical size (-want +got):\n%s", diff)
 		}
 	})
 

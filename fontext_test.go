@@ -6,6 +6,7 @@ package sfnt_test
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 	"testing"
@@ -192,6 +193,21 @@ func FuzzFont(f *testing.F) {
 	buf.Reset()
 	_, err = debug.MakeVarFont().Write(buf)
 	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(bytes.Clone(buf.Bytes()))
+
+	// a static font with STAT, the typographic and WWS names, and an optical
+	// size range; a face with WWS names has the WWS flag clear
+	static := debug.MakeSimpleFont()
+	static.TypographicFamily = "Simple Text"
+	static.TypographicSubfamily = "Caption"
+	static.WWSFamily = "Simple Text Caption"
+	static.WWSSubfamily = "Regular"
+	static.OpticalSize = os2.OpticalSize{Lower: 120, Upper: 200}
+	static.Stat = debug.MakeVarFont().Stat
+	buf.Reset()
+	if _, err := static.Write(buf); err != nil {
 		f.Fatal(err)
 	}
 	f.Add(bytes.Clone(buf.Bytes()))
@@ -420,7 +436,7 @@ func fontWithPostScriptName(t *testing.T, font *sfnt.Font, psName string) []byte
 			t.Fatal(err)
 		}
 		nameInfo.Windows["en-US"].PostScriptName = psName
-		tables["name"] = nameInfo.Encode(1)
+		tables["name"] = encodeNames(t, nameInfo)
 	})
 }
 
@@ -461,9 +477,9 @@ func editTables(t testing.TB, font *sfnt.Font, edit func(tables map[string][]byt
 // written again.
 func TestPostScriptNameSanitizedOnRead(t *testing.T) {
 	nameTable := &name.Table{PostScriptName: "Quire Regular (draft)\x00"}
-	nameData := (&name.Info{
+	nameData := encodeNames(t, &name.Info{
 		Windows: name.Tables{"en-US": nameTable},
-	}).Encode(1)
+	})
 
 	font := debug.MakeVarFont()
 	font.FontName = "ABCDEF+Quire-Regular"
@@ -585,7 +601,7 @@ func TestNamesSpreadOverPlatforms(t *testing.T) {
 		Windows: name.Tables{"en-US": {Subfamily: "Regular"}},
 	}
 	data := editTables(t, font, func(tables map[string][]byte) {
-		tables["name"] = nameInfo.Encode(1)
+		tables["name"] = encodeNames(t, nameInfo)
 	})
 
 	type names struct{ Family, Subfamily, FullName, FontName string }
@@ -624,7 +640,7 @@ func TestNamesFallbackLanguage(t *testing.T) {
 		}},
 	}
 	data := editTables(t, font, func(tables map[string][]byte) {
-		tables["name"] = nameInfo.Encode(1)
+		tables["name"] = encodeNames(t, nameInfo)
 	})
 
 	// the family comes from the CFF font program, not the German record
@@ -714,7 +730,7 @@ func TestFontNameDerivedFromUnusableFamily(t *testing.T) {
 						tab.PostScriptName = ""
 					}
 					nameInfo.Mac = nil
-					tables["name"] = nameInfo.Encode(1)
+					tables["name"] = encodeNames(t, nameInfo)
 
 					if cffData, ok := tables["CFF "]; ok {
 						tables["CFF "] = cffWithoutNames(t, cffData)
@@ -1064,5 +1080,52 @@ func TestWinMetricsRoundTrip(t *testing.T) {
 	if f2.WinAscent != 40000 || f2.WinDescent != 33000 {
 		t.Errorf("got WinAscent %d, WinDescent %d; want 40000, 33000",
 			f2.WinAscent, f2.WinDescent)
+	}
+}
+
+// A file which sets the WWS flag and also has WWS names can be read, and a
+// read-write-read cycle is stable.
+func TestReadWWSNamesWithFlag(t *testing.T) {
+	font := debug.MakeSimpleFont()
+	font.WWSFamily = "Simple Text Caption"
+	font.WWSSubfamily = "Regular"
+	data := editTables(t, font, func(tables map[string][]byte) {
+		info, err := os2.Read(bytes.NewReader(tables["OS/2"]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info.IsWWS = true
+		tables["OS/2"] = info.Encode()
+	})
+
+	f1 := readBack(t, data)
+	buf := &bytes.Buffer{}
+	if _, err := f1.Write(buf); err != nil {
+		t.Fatal(err)
+	}
+	f2 := readBack(t, buf.Bytes())
+	want := []any{f1.IsWWS, f1.WWSFamily, f1.WWSSubfamily}
+	got := []any{f2.IsWWS, f2.WWSFamily, f2.WWSSubfamily}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("round trip failed (-want +got):\n%s", diff)
+	}
+}
+
+// encodeNames returns the binary form of a "name" table.
+func encodeNames(t *testing.T, info *name.Info) []byte {
+	t.Helper()
+	data, err := info.Encode(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// A font whose names do not fit into a "name" table cannot be written.
+func TestWriteNamesTooLarge(t *testing.T) {
+	font := debug.MakeSimpleFont()
+	font.Copyright = strings.Repeat("x", 40000)
+	if _, err := font.Write(io.Discard); err == nil {
+		t.Error("oversized name table accepted")
 	}
 }

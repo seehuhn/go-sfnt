@@ -42,6 +42,28 @@ var ErrNotVariable = errors.New("sfnt: font is not variable")
 // #5902.  The vertical metrics in [Font.Vertical], if any, are carried over
 // unchanged from the default instance.
 //
+// The "wght", "ital" and "slnt" axes set the bold, italic and oblique flags:
+// the instance is bold at weight 700, italic at ital 1 or at a non-zero
+// slant, and oblique at a non-zero slant unless ital is 1.  A font without
+// one of these axes keeps the corresponding flags.
+//
+// The family and style names, and the regular flag, are set as by
+// [Font.SetNames], with the typographic family of the variable font as the
+// family.  At a named instance, the style is the name of the instance.
+// Elsewhere, the style consists of the labels of the "STAT" axis value tables
+// which match the coordinates, in the axis ordering of the STAT table and
+// without the elidable labels.  An axis which no axis value table matches
+// contributes its coordinate in the form used for generated PostScript names,
+// for example "650wght".  If every label is elidable, the style is the elided
+// fallback name of the STAT table, or all labels if it has none.
+//
+// The WWS flag survives only if every axis is "wght", "wdth", "ital" or
+// "slnt".  If every axis is one of these and the font has a WWS family name,
+// the instance keeps the WWS family and takes its style name, as set by
+// [Font.SetNames], as its WWS subfamily; otherwise the WWS names are cleared.
+// If the font has an "opsz" axis, the optical size range of the instance is
+// [os2.AllSizes].
+//
 // If a value of the instance does not fit into the 16-bit field which stores
 // it in a font file, Instantiate returns an error.
 func (f *Font) Instantiate(coords map[string]float64) (*Font, error) {
@@ -106,14 +128,43 @@ func (f *Font) Instantiate(coords map[string]float64) (*Font, error) {
 		return nil, err
 	}
 
-	// step 8: OS/2 weight and width classes
+	// Step 8: OS/2 weight and width classes, and the style-linking flags of
+	// the axes which determine them.  Without such an axis the instance keeps
+	// the flags of the variable font.
+	var hasItal, hasSlnt, hasOpsz bool
+	var italValue, slntValue float64
+	allWWS := true
 	for i, ax := range f.Fvar.Axes {
 		switch ax.Tag {
 		case "wght":
 			out.Weight = os2.Weight(clampInt(int(math.Round(userValues[i])), 1, 1000))
+			out.IsBold = out.Weight == os2.WeightBold
 		case "wdth":
 			out.Width = widthClass(userValues[i])
+		case "ital":
+			hasItal, italValue = true, userValues[i]
+		case "slnt":
+			hasSlnt, slntValue = true, userValues[i]
+		case "opsz":
+			hasOpsz = true
+			allWWS = false
+		default:
+			allWWS = false
 		}
+	}
+	if hasItal || hasSlnt {
+		cursive := hasItal && italValue == 1
+		slanted := hasSlnt && slntValue != 0
+		out.IsItalic = cursive || slanted
+		out.IsOblique = slanted && !cursive
+	}
+
+	// an instance name can carry qualifiers for non-WWS axes, and the
+	// optical size range of the variable font does not describe an instance
+	// with a pinned opsz axis
+	out.IsWWS = f.IsWWS && allWWS
+	if hasOpsz {
+		out.OpticalSize = os2.AllSizes
 	}
 
 	// steps 9 & 10: GSUB/GPOS feature variations and GPOS/GDEF/MATH device baking
@@ -165,21 +216,43 @@ func (f *Font) Instantiate(coords map[string]float64) (*Font, error) {
 	out.Hvar = nil
 	out.Mvar = nil
 
-	// step 12: the names of the pinned instance.  A named instance supplies
-	// both its PostScript name (Adobe TN #5902) and its style name; anywhere
-	// else in the design space the font has no name for its style, and the
-	// names of the variable font it came from do not describe it.
+	// Step 12: the names of the pinned instance.  A named instance supplies
+	// its PostScript name (Adobe TN #5902) and its style name; elsewhere in
+	// the design space the style name is composed from the STAT table.  The
+	// names of the variable font itself do not describe the instance.
 	inst := namedInstance(f, userValues)
 	out.FontName = instanceName(f, inst, userValues, out.MaxFontNameLen())
 	out.VariationsPostScriptName = ""
-	out.Subfamily = ""
-	out.FullName = ""
+	var style string
 	if inst != nil {
-		out.Subfamily = inst.Name
-		out.FullName = fullName(f.FamilyName, inst.Name)
+		style = inst.Name
 	}
+	if style == "" {
+		style = instanceStyle(f, userValues)
+	}
+	setInstanceNames(&out, f, style, allWWS)
 
 	return &out, nil
+}
+
+// setInstanceNames sets the family and style names of an instance of the
+// variable font f.  style is the non-empty style name of the instance, and
+// allWWS reports whether every axis of f is a weight, width or slope axis.
+// The style-linking flags of out must already describe the instance.
+//
+// The WWS family of f carries over where the axes vary only weight, width
+// and slope, with the style name as the WWS subfamily.
+func setInstanceNames(out *Font, f *Font, style string, allWWS bool) {
+	family := f.FamilyName
+	if f.TypographicFamily != "" {
+		family = f.TypographicFamily
+	}
+	out.SetNames(family, style)
+
+	if allWWS && f.WWSFamily != "" {
+		out.WWSFamily = f.WWSFamily
+		out.WWSSubfamily = out.styleName()
+	}
 }
 
 // ConvertCFF2 returns a copy of the font with its CFF2 glyph outlines
@@ -526,23 +599,10 @@ func axisTagNames(axes []fvar.Axis) []string {
 	return names
 }
 
-// fullName builds the full name of a font from its family and style names.  A
-// style of "Regular" tells the reader nothing the family name does not already
-// say, so it is left out.
-func fullName(family, subfamily string) string {
-	if family == "" {
-		return subfamily
-	}
-	if subfamily == "" || subfamily == "Regular" {
-		return family
-	}
-	return family + " " + subfamily
-}
-
 // renderFixed renders a user-scale axis value as a minimal decimal, rounding to
 // the 16.16 grid, without trailing zeros and without a point for integers.
 func renderFixed(v float64) string {
-	fixed := int64(math.Round(v * 65536))
+	fixed := toFixed(v)
 	if fixed%65536 == 0 {
 		return strconv.FormatInt(fixed/65536, 10)
 	}

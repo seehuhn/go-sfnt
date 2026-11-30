@@ -7,6 +7,8 @@
 package name
 
 import (
+	"errors"
+	"slices"
 	"sort"
 	"unicode/utf16"
 
@@ -121,19 +123,22 @@ recLoop:
 	return res, nil
 }
 
-// Encode converts a "name" table into its binary form.
-func (info *Info) Encode(windowsEncodingID uint16) []byte {
+// ErrTooLarge indicates that the names do not fit into a "name" table, whose
+// lengths and offsets are 16-bit values.
+var ErrTooLarge = errors.New("sfnt/name: names exceed the size of a name table")
+
+// Encode converts a "name" table into its binary form.  If the names do not
+// fit into the table, Encode returns [ErrTooLarge].
+func (info *Info) Encode(windowsEncodingID uint16) ([]byte, error) {
 	type recInfo struct {
 		PlatformID uint16
 		EncodingID uint16
 		LanguageID uint16
 		NameID     uint16
-		offset     uint16
-		length     uint16
+		data       []byte
+		offset     int
 	}
 	var records []*recInfo
-
-	b := newNameBuilder()
 
 	// platform ID 1 (Macintosh)
 	for languageID, tag := range appleBCP {
@@ -150,14 +155,12 @@ func (info *Info) Encode(windowsEncodingID uint16) []byte {
 			if !mac.CanEncode(val) {
 				continue
 			}
-			offset, length := b.Add(mac.Encode(val))
 			rec := &recInfo{
 				PlatformID: 1, // Macintosh
 				EncodingID: 0, // Roman
 				LanguageID: languageID,
 				NameID:     uint16(nameID),
-				offset:     offset,
-				length:     length,
+				data:       mac.Encode(val),
 			}
 			records = append(records, rec)
 		}
@@ -174,14 +177,12 @@ func (info *Info) Encode(windowsEncodingID uint16) []byte {
 		for _, nameID := range t.keys() {
 			val := t.get(nameID)
 			// TODO(voss): implement support for different encodings
-			offset, length := b.Add(utf16Encode(val))
 			rec := &recInfo{
 				PlatformID: 3, // Windows
 				EncodingID: windowsEncodingID,
 				LanguageID: languageID,
 				NameID:     uint16(nameID),
-				offset:     offset,
-				length:     length,
+				data:       utf16Encode(val),
 			}
 			records = append(records, rec)
 		}
@@ -203,7 +204,36 @@ func (info *Info) Encode(windowsEncodingID uint16) []byte {
 	numRec := len(records)
 	startOfRecords := 6
 	startOfStrings := startOfRecords + numRec*12
-	res := make([]byte, startOfStrings+len(b.data))
+	if startOfStrings > 0xFFFF {
+		return nil, ErrTooLarge
+	}
+
+	// Only the start of a string must lie within reach of a 16-bit offset,
+	// so the strings are stored shortest first.  Records with the same
+	// string share its storage.
+	byLength := slices.Clone(records)
+	slices.SortStableFunc(byLength, func(a, b *recInfo) int {
+		return len(a.data) - len(b.data)
+	})
+	var storage []byte
+	stored := make(map[string]int)
+	for _, rec := range byLength {
+		if len(rec.data) > 0xFFFF {
+			return nil, ErrTooLarge
+		}
+		offset, ok := stored[string(rec.data)]
+		if !ok {
+			offset = len(storage)
+			if offset > 0xFFFF {
+				return nil, ErrTooLarge
+			}
+			stored[string(rec.data)] = offset
+			storage = append(storage, rec.data...)
+		}
+		rec.offset = offset
+	}
+
+	res := make([]byte, startOfStrings+len(storage))
 
 	res[2] = byte(numRec >> 8)
 	res[3] = byte(numRec)
@@ -220,36 +250,14 @@ func (info *Info) Encode(windowsEncodingID uint16) []byte {
 		res[base+5] = byte(rec.LanguageID)
 		res[base+6] = byte(rec.NameID >> 8)
 		res[base+7] = byte(rec.NameID)
-		res[base+8] = byte(rec.length >> 8)
-		res[base+9] = byte(rec.length)
+		res[base+8] = byte(len(rec.data) >> 8)
+		res[base+9] = byte(len(rec.data))
 		res[base+10] = byte(rec.offset >> 8)
 		res[base+11] = byte(rec.offset)
 	}
-	copy(res[startOfStrings:], b.data)
+	copy(res[startOfStrings:], storage)
 
-	return res
-}
-
-type nameBuilder struct {
-	data []byte
-	idx  map[string]uint16
-}
-
-func newNameBuilder() *nameBuilder {
-	return &nameBuilder{
-		idx: make(map[string]uint16),
-	}
-}
-
-func (nb *nameBuilder) Add(b []byte) (offs, length uint16) {
-	key := string(b)
-	if idx, ok := nb.idx[key]; ok {
-		return idx, uint16(len(b))
-	}
-	idx := uint16(len(nb.data))
-	nb.idx[key] = idx
-	nb.data = append(nb.data, b...)
-	return idx, uint16(len(b))
+	return res, nil
 }
 
 func utf16Encode(s string) []byte {

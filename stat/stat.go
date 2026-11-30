@@ -56,6 +56,17 @@ type DesignAxis struct {
 	Name string
 }
 
+// Flags of an axis value table.
+const (
+	// OlderSiblingFontAttribute marks an axis value table which describes
+	// other fonts of the family, not the font which contains it.
+	OlderSiblingFontAttribute uint16 = 0x0001
+
+	// ElidableAxisValueName marks the "normal" value of an axis, whose name
+	// may be left out of composed style names.
+	ElidableAxisValueName uint16 = 0x0002
+)
+
 // AxisValue is one entry of a STAT table's axis value array.  The
 // concrete type is one of [*Format1], [*Format2], [*Format3], or
 // [*Format4].

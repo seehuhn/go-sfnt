@@ -4,6 +4,7 @@
 package name
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -48,7 +49,7 @@ func FuzzNames(f *testing.F) {
 			},
 		},
 	}
-	f.Add(info.Encode(1))
+	f.Add(mustEncode(f, info))
 
 	f.Fuzz(func(t *testing.T, in []byte) {
 		n1, err := Decode(in)
@@ -59,7 +60,13 @@ func FuzzNames(f *testing.F) {
 		ss := make(cmap.Table)
 		ss[cmap.Key{PlatformID: 3, EncodingID: 1}] = nil
 
-		buf := n1.Encode(1)
+		buf, err := n1.Encode(1)
+		if err == ErrTooLarge {
+			// overlapping strings can make a table which cannot be rebuilt
+			return
+		} else if err != nil {
+			t.Fatal(err)
+		}
 		n2, err := Decode(buf)
 		if err != nil {
 			t.Fatal(err)
@@ -94,7 +101,7 @@ func TestEncodeOmitsUnrepresentableMacRecords(t *testing.T) {
 				Windows: Tables{"en-US": tbl},
 			}
 
-			back, err := Decode(info.Encode(1))
+			back, err := Decode(mustEncode(t, info))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -119,5 +126,58 @@ func TestEncodeOmitsUnrepresentableMacRecords(t *testing.T) {
 				t.Errorf("the records disagree: %q and %q", macName, winName)
 			}
 		})
+	}
+}
+
+// mustEncode returns the binary form of info.
+func mustEncode(t testing.TB, info *Info) []byte {
+	t.Helper()
+	data, err := info.Encode(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// Names which exceed the 16-bit lengths and offsets of the table are
+// rejected.
+func TestEncodeTooLarge(t *testing.T) {
+	long := strings.Repeat("x", 40000) // 80000 bytes in UTF-16
+	manyIDs := make(map[ID]string)
+	for i := range 6000 {
+		manyIDs[ID(256+i)] = "x"
+	}
+	for _, tc := range []struct {
+		label string
+		table *Table
+	}{
+		{"one long string", &Table{Copyright: long}},
+		{"strings beyond the reach of an offset", &Table{
+			Copyright: long[:20000], License: long[:20001], Description: long[:20002],
+			SampleText: long[:20003],
+		}},
+		{"too many records", &Table{Extra: manyIDs}},
+	} {
+		info := &Info{Windows: Tables{"en-US": tc.table}}
+		if _, err := info.Encode(1); err != ErrTooLarge {
+			t.Errorf("%s: error %v, want ErrTooLarge", tc.label, err)
+		}
+	}
+}
+
+// Strings which fit into the table only if the longest one comes last are
+// stored.
+func TestEncodeLongestLast(t *testing.T) {
+	short := strings.Repeat("a", 16000) // 32000 bytes in UTF-16
+	long := strings.Repeat("b", 30000)  // 60000 bytes in UTF-16
+	tbl := &Table{Copyright: long, License: short, Description: short + "c"}
+	info := &Info{Windows: Tables{"en-US": tbl}}
+
+	back, err := Decode(mustEncode(t, info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(tbl, back.Windows["en-US"]); diff != "" {
+		t.Errorf("round trip failed (-want +got):\n%s", diff)
 	}
 }

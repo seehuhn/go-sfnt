@@ -14,11 +14,14 @@ import (
 	"seehuhn.de/go/postscript/funit"
 	"seehuhn.de/go/sfnt/glyph"
 
+	"github.com/google/go-cmp/cmp"
 	"golang.org/x/image/font/gofont/goregular"
 	"seehuhn.de/go/postscript/type1"
 	"seehuhn.de/go/sfnt/cff"
 	"seehuhn.de/go/sfnt/glyf"
+	"seehuhn.de/go/sfnt/os2"
 	"seehuhn.de/go/sfnt/parser"
+	"seehuhn.de/go/sfnt/stat"
 )
 
 func TestCheckNameID6(t *testing.T) {
@@ -226,6 +229,126 @@ func TestStyleNamesOmitted(t *testing.T) {
 	}
 	if got := g.FullName; got != "" {
 		t.Errorf("full name = %q, want %q", got, "")
+	}
+}
+
+// The typographic and WWS names, the WWS flag and the optical size range
+// survive a write-read cycle.
+func TestNamesAndOpticalSizeSurviveWriteRead(t *testing.T) {
+	// a caption face differs from Regular in more than weight, width and
+	// slope, so it has WWS names and the WWS flag is clear
+	caption := ttfFixture(t)
+	caption.TypographicFamily = "Go Text"
+	caption.TypographicSubfamily = "Caption Bold"
+	caption.WWSFamily = "Go Text Caption"
+	caption.WWSSubfamily = "Bold"
+	caption.OpticalSize = os2.OpticalSize{Lower: 120, Upper: 200}
+
+	// a bold face differs from Regular only in weight
+	bold := ttfFixture(t)
+	bold.TypographicFamily = "Go Text"
+	bold.TypographicSubfamily = "Bold"
+	bold.IsWWS = true
+
+	// the zero value is a shorthand for os2.AllSizes
+	plain := ttfFixture(t)
+	plain.OpticalSize = os2.OpticalSize{}
+
+	for _, f := range []*Font{caption, bold, plain} {
+		g := writeReadTTF(t, f)
+		want := []string{f.TypographicFamily, f.TypographicSubfamily, f.WWSFamily, f.WWSSubfamily}
+		got := []string{g.TypographicFamily, g.TypographicSubfamily, g.WWSFamily, g.WWSSubfamily}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("names changed (-want +got):\n%s", diff)
+		}
+		if g.IsWWS != f.IsWWS {
+			t.Errorf("IsWWS = %t, want %t", g.IsWWS, f.IsWWS)
+		}
+		wantSize := f.OpticalSize
+		if wantSize == (os2.OpticalSize{}) {
+			wantSize = os2.AllSizes
+		}
+		if diff := cmp.Diff(wantSize, g.OpticalSize); diff != "" {
+			t.Errorf("optical size changed (-want +got):\n%s", diff)
+		}
+	}
+}
+
+// A font with the WWS flag has no separate WWS names.
+func TestWriteWWSNamesWithFlag(t *testing.T) {
+	for _, names := range [][2]string{{"Go Text Caption", ""}, {"", "Bold"}, {"Go Text Caption", "Bold"}} {
+		f := ttfFixture(t)
+		f.IsWWS = true
+		f.WWSFamily, f.WWSSubfamily = names[0], names[1]
+		if _, err := f.Write(io.Discard); err == nil {
+			t.Errorf("WWS names %q accepted with the WWS flag", names)
+		}
+	}
+}
+
+func TestWriteInvalidOpticalSize(t *testing.T) {
+	for _, o := range []os2.OpticalSize{{Lower: 100, Upper: 100}, {Lower: 200, Upper: 100}, {Lower: 0, Upper: 1}} {
+		f := ttfFixture(t)
+		f.OpticalSize = o
+		if _, err := f.Write(io.Discard); err == nil {
+			t.Errorf("optical size %v accepted", o)
+		}
+	}
+}
+
+// A static font keeps its STAT table.
+func TestStaticStatSurvivesWriteRead(t *testing.T) {
+	f := ttfFixture(t)
+	f.Stat = &stat.Table{
+		DesignAxes: []stat.DesignAxis{
+			{Tag: "opsz", Name: "Optical Size"},
+			{Tag: "wght", Ordering: 1, Name: "Weight"},
+		},
+		AxisValues: []stat.AxisValue{
+			&stat.Format1{AxisIndex: 0, Value: 8, Name: "Caption"},
+			&stat.Format1{AxisIndex: 1, Value: 700, Name: "Bold"},
+		},
+		ElidedFallbackName: "Regular",
+	}
+
+	g := writeReadTTF(t, f)
+
+	if g.Stat == nil {
+		t.Fatal("STAT lost")
+	}
+	if len(g.Stat.DesignAxes) != 2 || g.Stat.DesignAxes[0].Name != "Optical Size" ||
+		len(g.Stat.AxisValues) != 2 || g.Stat.ElidedFallbackName != "Regular" {
+		t.Fatalf("STAT names not resolved: %v", g.Stat)
+	}
+	if v, ok := g.Stat.AxisValues[0].(*stat.Format1); !ok || v.Name != "Caption" {
+		t.Errorf("STAT axis value changed: %v", g.Stat.AxisValues[0])
+	}
+
+	h := writeReadTTF(t, g)
+	if diff := cmp.Diff(g.Stat, h.Stat); diff != "" {
+		t.Errorf("second round trip changed STAT (-want +got):\n%s", diff)
+	}
+}
+
+// A STAT table without an elided fallback name refers to name ID 0, the
+// copyright notice, which is not a style name.
+func TestStatNoElidedFallbackName(t *testing.T) {
+	f := ttfFixture(t)
+	f.Copyright = "Copyright notice"
+	f.Stat = &stat.Table{
+		DesignAxes: []stat.DesignAxis{{Tag: "wght", Name: "Weight"}},
+		AxisValues: []stat.AxisValue{
+			&stat.Format1{AxisIndex: 0, Value: 400, Name: "Regular"},
+		},
+	}
+
+	g := writeReadTTF(t, f)
+
+	if g.Stat == nil {
+		t.Fatal("STAT lost")
+	}
+	if got := g.Stat.ElidedFallbackName; got != "" {
+		t.Errorf("elided fallback name = %q, want none", got)
 	}
 }
 

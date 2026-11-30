@@ -76,6 +76,12 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 	if err := f.checkNumGlyphs(); err != nil {
 		return 0, err
 	}
+	if err := f.checkOpticalSize(); err != nil {
+		return 0, err
+	}
+	if f.IsWWS && (f.WWSFamily != "" || f.WWSSubfamily != "") {
+		return 0, errors.New("sfnt: WWS names given for a font with the WWS flag")
+	}
 
 	tableData := make(map[string][]byte)
 
@@ -112,7 +118,11 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 	}
 
 	tableData["OS/2"] = f.makeOS2()
-	tableData["name"] = f.makeName(nameExtra)
+	nameData, err := f.makeName(nameExtra)
+	if err != nil {
+		return 0, err
+	}
+	tableData["name"] = nameData
 	postData, err := f.makePost()
 	if err != nil {
 		return 0, err
@@ -316,7 +326,10 @@ func (f *Font) WriteTrueTypePDF(w io.Writer, extraTables ...any) (int64, error) 
 		tableData["post"] = postData
 	}
 
-	if nameData := f.makeMinimalName(); nameData != nil {
+	nameData, err := f.makeMinimalName()
+	if err != nil {
+		return 0, err
+	} else if nameData != nil {
 		tableData["name"] = nameData
 	}
 
@@ -370,6 +383,16 @@ func (f *Font) WriteOpenTypeCFFPDF(w io.Writer) error {
 func (f *Font) checkNumGlyphs() error {
 	if n := f.NumGlyphs(); n < 1 || n > 0xFFFF {
 		return fmt.Errorf("sfnt: %d glyphs, need 1...65535", n)
+	}
+	return nil
+}
+
+// checkOpticalSize verifies that the optical size range can be stored in the
+// "OS/2" table.
+func (f *Font) checkOpticalSize() error {
+	if o := f.OpticalSize; o != (os2.OpticalSize{}) && !o.Valid() {
+		return fmt.Errorf("sfnt: invalid optical size range %d...%d",
+			o.Lower, o.Upper)
 	}
 	return nil
 }
@@ -538,6 +561,9 @@ func (f *Font) makeOS2() []byte {
 		IsItalic:  f.IsItalic,
 		IsRegular: f.IsRegular,
 		IsOblique: f.IsOblique,
+		IsWWS:     f.IsWWS,
+
+		OpticalSize: f.OpticalSize,
 
 		FirstCharIndex: firstCharIndex,
 		LastCharIndex:  lastCharIndex,
@@ -564,7 +590,7 @@ func (f *Font) makeOS2() []byte {
 
 // makeName builds the "name" table.  extra carries additional strings keyed by
 // their allocated name ID (>= 256), typically from assignVariationNameIDs.
-func (f *Font) makeName(extra map[name.ID]string) []byte {
+func (f *Font) makeName(extra map[name.ID]string) ([]byte, error) {
 	day := f.ModificationTime
 	if day.IsZero() {
 		day = f.CreationTime
@@ -582,18 +608,22 @@ func (f *Font) makeName(extra map[name.ID]string) []byte {
 	}
 
 	nameTable := &name.Table{
-		Family:         f.FamilyName,
-		Subfamily:      f.Subfamily,
-		Description:    f.Description,
-		Copyright:      f.Copyright,
-		Trademark:      f.Trademark,
-		License:        f.License,
-		LicenseURL:     f.LicenseURL,
-		Identifier:     identifier,
-		FullName:       f.FullName,
-		Version:        "Version " + f.Version.String(),
-		PostScriptName: nameID6(f),
-		SampleText:     f.SampleText,
+		Family:               f.FamilyName,
+		Subfamily:            f.Subfamily,
+		TypographicFamily:    f.TypographicFamily,
+		TypographicSubfamily: f.TypographicSubfamily,
+		WWSFamily:            f.WWSFamily,
+		WWSSubfamily:         f.WWSSubfamily,
+		Description:          f.Description,
+		Copyright:            f.Copyright,
+		Trademark:            f.Trademark,
+		License:              f.License,
+		LicenseURL:           f.LicenseURL,
+		Identifier:           identifier,
+		FullName:             f.FullName,
+		Version:              "Version " + f.Version.String(),
+		PostScriptName:       nameID6(f),
+		SampleText:           f.SampleText,
 
 		VariationsPostScriptName: f.VariationsPostScriptName,
 		Extra:                    extra,
@@ -689,10 +719,10 @@ func (f *Font) InstallCMap(s cmap.Subtable) error {
 // the table can hold, a PDF processor consults only the PostScript name, so
 // only that one is written; the copyright, licence and version strings a full
 // table carries would cost far more than the rest of the subset.
-func (f *Font) makeMinimalName() []byte {
+func (f *Font) makeMinimalName() ([]byte, error) {
 	psName := nameID6(f)
 	if psName == "" {
-		return nil
+		return nil, nil
 	}
 	info := &name.Info{
 		Windows: name.Tables{

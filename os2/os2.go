@@ -25,6 +25,7 @@ type Info struct {
 	IsItalic  bool // font contains italic or oblique glyphs
 	IsRegular bool // glyphs are in the standard weight/style for the font
 	IsOblique bool // font contains oblique glyphs
+	IsWWS     bool // family and subfamily names follow the WWS model
 
 	FirstCharIndex uint16
 	LastCharIndex  uint16
@@ -60,6 +61,28 @@ type Info struct {
 	PermUse          Permissions
 	PermNoSubsetting bool // the font may not be subsetted prior to embedding
 	PermOnlyBitmap   bool // only bitmaps contained in the font may be embedded
+
+	// OpticalSize is the range of sizes the font is designed for.  The range
+	// [AllSizes] means that the font is not designed for a specific range of
+	// sizes.  Read always returns a valid range.  For Encode, the zero value
+	// is a shorthand for AllSizes.
+	OpticalSize OpticalSize
+}
+
+// OpticalSize is the range of point sizes a font is designed for.
+type OpticalSize struct {
+	Lower uint16 // smallest size, inclusive, in 1/20 pt
+	Upper uint16 // largest size, exclusive, in 1/20 pt; 0xFFFF means no limit
+}
+
+// AllSizes is the range of a font which is not designed for a specific range
+// of sizes.
+var AllSizes = OpticalSize{Lower: 0, Upper: 0xFFFF}
+
+// Valid reports whether the range is non-empty and the upper bound is
+// at least 2.
+func (o OpticalSize) Valid() bool {
+	return o.Lower < o.Upper && o.Upper >= 2
 }
 
 // Read reads the "OS/2" table from r.
@@ -77,7 +100,7 @@ func Read(r io.Reader) (*Info, error) {
 
 	var permUse Permissions
 	permBits := v0.Type
-	if v0.Version < 3 {
+	if v0.Version < 2 {
 		permBits &= 0xF
 	}
 	if permBits&8 != 0 {
@@ -109,6 +132,7 @@ func Read(r io.Reader) (*Info, error) {
 		// IsOutlined:   sel&0x0048 == 0x0008,
 		IsRegular: sel&0x0040 != 0,
 		IsOblique: sel&0x0200 != 0,
+		IsWWS:     sel&0x0100 != 0,
 
 		FirstCharIndex: v0.FirstCharIndex,
 		LastCharIndex:  v0.LastCharIndex,
@@ -135,11 +159,14 @@ func Read(r io.Reader) (*Info, error) {
 		PermUse:          permUse,
 		PermNoSubsetting: permBits&0x0100 != 0,
 		PermOnlyBitmap:   permBits&0x0200 != 0,
+
+		OpticalSize: AllSizes,
 	}
 
+	// a table which ends early keeps its complete groups of fields
 	v0ms := &v0MsData{}
 	err = binary.Read(r, binary.BigEndian, v0ms)
-	if err == io.EOF {
+	if isTruncated(err) {
 		return info, nil
 	} else if err != nil {
 		return nil, err
@@ -150,16 +177,15 @@ func Read(r io.Reader) (*Info, error) {
 	info.WinAscent = v0ms.WinAscent
 	info.WinDescent = v0ms.WinDescent
 
-	if v0.Version < 2 {
+	if v0.Version < 1 {
 		return info, nil
 	}
 
 	var codePageRange [8]byte
 	err = binary.Read(r, binary.BigEndian, codePageRange[:])
-	if err != nil {
-		if err == io.EOF {
-			err = io.ErrUnexpectedEOF
-		}
+	if isTruncated(err) {
+		return info, nil
+	} else if err != nil {
 		return nil, err
 	}
 	info.CodePageRange = CodePageRange(codePageRange[0])<<24 |
@@ -171,12 +197,15 @@ func Read(r io.Reader) (*Info, error) {
 		CodePageRange(codePageRange[6])<<40 |
 		CodePageRange(codePageRange[7])<<32
 
+	if v0.Version < 2 {
+		return info, nil
+	}
+
 	v2 := &v2Data{}
 	err = binary.Read(r, binary.BigEndian, v2)
-	if err != nil {
-		if err == io.EOF {
-			err = io.ErrUnexpectedEOF
-		}
+	if isTruncated(err) {
+		return info, nil
+	} else if err != nil {
 		return nil, err
 	}
 	if v2.XHeight > 0 {
@@ -186,10 +215,28 @@ func Read(r io.Reader) (*Info, error) {
 		info.CapHeight = v2.CapHeight
 	}
 
+	if v0.Version < 5 {
+		return info, nil
+	}
+	var opt opticalData
+	err = binary.Read(r, binary.BigEndian, &opt)
+	if isTruncated(err) {
+		return info, nil
+	} else if err != nil {
+		return nil, err
+	}
+	// an invalid range is read as though the table had none
+	size := OpticalSize{Lower: opt.Lower, Upper: opt.Upper}
+	if size.Valid() {
+		info.OpticalSize = size
+	}
+
 	return info, nil
 }
 
-// Encode converts the info to a "OS/2" table.
+// Encode converts the info to an "OS/2" table.  The table has version 5 if the
+// optical size range is given and differs from [AllSizes], and version 4
+// otherwise.
 func (info *Info) Encode() []byte {
 	var permBits uint16
 	switch info.PermUse {
@@ -227,6 +274,9 @@ func (info *Info) Encode() []byte {
 	if info.IsOblique {
 		sel |= 0x0200
 	}
+	if info.IsWWS {
+		sel |= 0x0100
+	}
 	sel |= 0x0080 // Use_Typo_Metrics: always use Typo{A,De}scender
 
 	vendor := [4]byte{' ', ' ', ' ', ' '}
@@ -234,9 +284,16 @@ func (info *Info) Encode() []byte {
 		copy(vendor[:], info.Vendor)
 	}
 
+	// version 4 stores no optical size range, which means AllSizes
+	hasOpticalSize := info.OpticalSize != OpticalSize{} && info.OpticalSize != AllSizes
+	version := uint16(4)
+	if hasOpticalSize {
+		version = 5
+	}
+
 	buf := &bytes.Buffer{}
 	v0 := &v0Data{
-		Version:            4,
+		Version:            version,
 		AvgCharWidth:       info.AvgGlyphWidth,
 		WeightClass:        uint16(info.WeightClass),
 		WidthClass:         uint16(info.WidthClass),
@@ -289,6 +346,13 @@ func (info *Info) Encode() []byte {
 		// MaxContext:  0, // TODO(voss)
 	}
 	_ = binary.Write(buf, binary.BigEndian, v2)
+
+	if hasOpticalSize {
+		_ = binary.Write(buf, binary.BigEndian, &opticalData{
+			Lower: info.OpticalSize.Lower,
+			Upper: info.OpticalSize.Upper,
+		})
+	}
 
 	return buf.Bytes()
 }
@@ -472,4 +536,15 @@ type v2Data struct {
 	DefaultChar uint16
 	BreakChar   uint16
 	MaxContext  uint16
+}
+
+// isTruncated reports whether err signals that the table data ended before
+// the end of a field group.
+func isTruncated(err error) bool {
+	return err == io.EOF || err == io.ErrUnexpectedEOF
+}
+
+type opticalData struct {
+	Lower uint16
+	Upper uint16
 }

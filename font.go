@@ -155,15 +155,47 @@ type Font struct {
 	// for example "MyFont 72 Smallcaps Book".
 	FullName string
 
+	// TypographicFamily (optional) is the family name used to group fonts
+	// into families which are not limited to four styles, for example
+	// "MyFont".  The empty string means the font has no such name.
+	TypographicFamily string
+
+	// TypographicSubfamily (optional) is the style name within the
+	// typographic family, for example "Caption Bold".  The empty string means
+	// the font has no such name.
+	TypographicSubfamily string
+
+	// WWSFamily (optional) is the family name for a font family which
+	// differs only in weight, width and slope.  The empty string means the
+	// font has no such name.  If IsWWS is set, this must be empty.
+	WWSFamily string
+
+	// WWSSubfamily (optional) is the style name within the WWS family, for
+	// example "Bold Italic".  The empty string means the font has no such
+	// name.  If IsWWS is set, this must be empty.
+	WWSSubfamily string
+
 	Width  os2.Width
 	Weight os2.Weight
+
+	// OpticalSize is the range of point sizes the font is designed for.  The
+	// range [os2.AllSizes] means that the font is not designed for a specific
+	// range of sizes.  [Read] always returns a valid range.  For Write, the
+	// zero value is a shorthand for os2.AllSizes, and any other value must
+	// be valid in the sense of [os2.OpticalSize.Valid].
+	OpticalSize os2.OpticalSize
 
 	IsRegular bool // glyphs are in the standard weight/style for the font
 	IsBold    bool // glyphs are emboldened
 	IsItalic  bool // font contains italic or oblique glyphs
 	IsOblique bool // font contains oblique glyphs
-	IsSerif   bool // glyph shapes have serifs
-	IsScript  bool // glyphs resemble cursive handwriting
+
+	// IsWWS indicates that the family and subfamily names follow the
+	// weight/width/slope model, so that they also serve as the WWS names.
+	IsWWS bool
+
+	IsSerif  bool // glyph shapes have serifs
+	IsScript bool // glyphs resemble cursive handwriting
 
 	// CodePageRange records which code pages the font declares coverage for,
 	// as reported by the OS/2 table.  These bits are an advisory hint set by
