@@ -180,7 +180,9 @@ func exportFont(fontInfo *sfnt.Font, name string, in string) {
 		return
 	}
 
-	fontInfo.FamilyName = fmt.Sprintf("Test%s", name)
+	fontName := "Test" + name
+	fontInfo.SetNames(fontName, "Regular")
+	fontInfo.FontName = fontName
 	now := time.Now()
 	fontInfo.CreationTime = now
 	fontInfo.ModificationTime = now

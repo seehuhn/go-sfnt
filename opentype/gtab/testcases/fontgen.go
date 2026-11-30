@@ -83,7 +83,9 @@ func (g *FontGen) GsubTestFont(idx int) (*sfnt.Font, error) {
 		LookupList: lookupList,
 	}
 
-	info.FamilyName = fmt.Sprintf("Test%04d", idx+1)
+	name := fmt.Sprintf("Test%04d", idx+1)
+	info.SetNames(name, "Regular")
+	info.FontName = name
 	info.Description = fixLines(c.Desc)
 	info.SampleText = c.In
 	info.Gdef = g.gdef
