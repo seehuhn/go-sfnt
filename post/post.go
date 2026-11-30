@@ -48,7 +48,7 @@ func Read(r parser.ReadSeekSizer, budget *membudget.Budget) (*Info, error) {
 
 	switch post.Version {
 	case 0x00010000:
-		info.Names = macRoman
+		info.Names = macGlyphNames
 
 	case 0x00020000:
 		glyphNameIndex, err := p.ReadUint16Slice()
@@ -63,11 +63,11 @@ func Read(r parser.ReadSeekSizer, budget *membudget.Budget) (*Info, error) {
 		if err != nil {
 			return nil, err
 		}
-		nMac := len(macRoman)
+		nMac := len(macGlyphNames)
 		for i, idx := range glyphNameIndex {
 			idx := int(idx)
 			if idx < nMac {
-				info.Names[i] = macRoman[idx]
+				info.Names[i] = macGlyphNames[idx]
 			} else {
 				idx -= nMac
 				for len(names) <= idx {
@@ -107,7 +107,7 @@ func (info *Info) Encode() []byte {
 	var version uint32
 	if info.Names == nil {
 		version = 0x00030000
-	} else if isMacRoman(info.Names) {
+	} else if isMacGlyphOrder(info.Names) {
 		version = 0x00010000
 	} else {
 		version = 0x00020000
@@ -129,8 +129,8 @@ func (info *Info) Encode() []byte {
 		numGlyphs := len(info.Names)
 		buf.Write([]byte{byte(numGlyphs >> 8), byte(numGlyphs)})
 
-		mac := make(map[string]int, len(macRoman))
-		for i, name := range macRoman {
+		mac := make(map[string]int, len(macGlyphNames))
+		for i, name := range macGlyphNames {
 			mac[name] = i
 		}
 		var stringData []byte
@@ -139,7 +139,7 @@ func (info *Info) Encode() []byte {
 		for _, name := range info.Names {
 			idx, ok := mac[name]
 			if !ok {
-				idx = len(macRoman) + numStrings
+				idx = len(macGlyphNames) + numStrings
 				stringData = append(stringData, byte(len(name)))
 				stringData = append(stringData, name...)
 				numStrings++

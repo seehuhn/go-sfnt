@@ -106,16 +106,14 @@ func TestCharsetRoundTrip(t *testing.T) {
 }
 
 func TestISOAdobe(t *testing.T) {
-	// Appendix C of the ISO/IEC 14496-12:2015 specification has the names
-	// in order or consecutive SID values.  This differs from other
-	// "ISO-Adobe" character sets found on the web.
-	ss := &cffStrings{}
-	for i, name := range isoAdobeCharset {
-		sid := ss.lookup(name)
-		if int(sid) != i {
-			t.Errorf("%q: expected %d, got %d", name, i, sid)
-		}
+	// Appendix C of the CFF specification (Adobe TN #5176) defines the
+	// ISOAdobe charset as SIDs 0 to 228, ending with "zcaron".  This differs
+	// from other "ISO-Adobe" character sets found on the web.
+	if got := stdStrings[isoAdobeCount-1]; got != "zcaron" {
+		t.Errorf("last ISOAdobe glyph is %q, want \"zcaron\"", got)
 	}
+
+	ss := &cffStrings{}
 
 	// I can't think of an easy way to check that the other two character
 	// sets are correct.  We restrict ourselves to check the spelling

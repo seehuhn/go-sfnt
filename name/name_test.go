@@ -4,11 +4,15 @@
 package name
 
 import (
+	"encoding/binary"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"seehuhn.de/go/membudget"
 	"seehuhn.de/go/sfnt/cmap"
+	"seehuhn.de/go/sfnt/parser"
 )
 
 func TestUTF16(t *testing.T) {
@@ -22,6 +26,114 @@ func TestUTF16(t *testing.T) {
 		d := utf16Decode(buf)
 		if d != c {
 			t.Errorf("%q -> % x -> %q", c, buf, d)
+		}
+	}
+}
+
+func TestUTF16Decode(t *testing.T) {
+	for _, tc := range []struct {
+		in   []byte
+		want string
+	}{
+		{[]byte{0xD8, 0x3D, 0xDE, 0x00}, "\U0001F600"}, // surrogate pair
+		{[]byte{0xD8, 0x3D, 0x00, 0x41}, "\uFFFDA"},    // unpaired high surrogate
+		{[]byte{0xDE, 0x00, 0x00, 0x41}, "\uFFFDA"},    // unpaired low surrogate
+		{[]byte{0xD8, 0x3D}, "\uFFFD"},                 // high surrogate at the end
+		{[]byte{0x00, 0x41, 0x00}, "A"},                // odd trailing byte
+	} {
+		if got := utf16Decode(tc.in); got != tc.want {
+			t.Errorf("% x: got %q, want %q", tc.in, got, tc.want)
+		}
+		if got := utf16Len(tc.in); got != len(tc.want) {
+			t.Errorf("% x: length %d, want %d", tc.in, got, len(tc.want))
+		}
+	}
+}
+
+func TestMacRomanDecode(t *testing.T) {
+	in := []byte{'A', 0x8A, 0xAA, 0xDB}
+	want := "Aä™€"
+	if got := macRomanDecode(in); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := macRomanLen(in); got != len(want) {
+		t.Errorf("length %d, want %d", got, len(want))
+	}
+}
+
+// sharedStorage returns a "name" table with as many records as the header
+// allows, each with its own name ID, all pointing at the same string of
+// almost 64 KiB.
+func sharedStorage(platformID, encodingID, languageID uint16, fill []byte) []byte {
+	numRec := (0xFFFF - 6) / 12
+	storageOffset := 6 + 12*numRec
+	data := make([]byte, storageOffset+0xFFFE)
+	binary.BigEndian.PutUint16(data[2:], uint16(numRec))
+	binary.BigEndian.PutUint16(data[4:], uint16(storageOffset))
+	for i := range numRec {
+		rec := data[6+12*i:]
+		binary.BigEndian.PutUint16(rec[0:], platformID)
+		binary.BigEndian.PutUint16(rec[2:], encodingID)
+		binary.BigEndian.PutUint16(rec[4:], languageID)
+		binary.BigEndian.PutUint16(rec[6:], uint16(256+i))
+		binary.BigEndian.PutUint16(rec[8:], 0xFFFE)
+	}
+	for i := storageOffset; i < len(data); i += len(fill) {
+		copy(data[i:], fill)
+	}
+	return data
+}
+
+// Records which share their string storage cost the budget once.
+func TestDecodeSharedStorage(t *testing.T) {
+	data := sharedStorage(3, 1, 0x0409, []byte{0x20, 0xAC})
+	info, err := decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("€", 0xFFFE/2)
+	tbl := info.Windows["en-US"]
+	if tbl == nil || len(tbl.Extra) != (0xFFFF-6)/12 {
+		t.Fatal("records lost")
+	}
+	for id, val := range tbl.Extra {
+		if val != want {
+			t.Fatalf("name %d changed", id)
+		}
+	}
+
+	back, err := decode(mustEncode(t, info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(info, back); diff != "" {
+		t.Errorf("round trip failed (-want +got):\n%s", diff)
+	}
+}
+
+// Overlapping strings cannot make the decoded names exceed the budget.
+func TestDecodeOverlapExceedsBudget(t *testing.T) {
+	for _, tc := range []struct {
+		label                            string
+		platformID, encodingID, language uint16
+		fill                             []byte
+	}{
+		{"Macintosh", 1, 0, 0, []byte{0xAA}},
+		{"Windows", 3, 1, 0x0409, []byte{0x20, 0xAC}},
+	} {
+		data := sharedStorage(tc.platformID, tc.encodingID, tc.language, tc.fill)
+		// each record starts one character later than the one before
+		step := len(tc.fill)
+		numRec := int(binary.BigEndian.Uint16(data[2:]))
+		for i := range numRec {
+			rec := data[6+12*i:]
+			binary.BigEndian.PutUint16(rec[8:], uint16(0xFFFE-step*i))
+			binary.BigEndian.PutUint16(rec[10:], uint16(step*i))
+		}
+
+		_, err := decode(data)
+		if !errors.Is(err, membudget.ErrExceeded) {
+			t.Errorf("%s: error %v, want %v", tc.label, err, membudget.ErrExceeded)
 		}
 	}
 }
@@ -52,7 +164,7 @@ func FuzzNames(f *testing.F) {
 	f.Add(mustEncode(f, info))
 
 	f.Fuzz(func(t *testing.T, in []byte) {
-		n1, err := Decode(in)
+		n1, err := decode(in)
 		if err != nil {
 			return
 		}
@@ -67,7 +179,7 @@ func FuzzNames(f *testing.F) {
 		} else if err != nil {
 			t.Fatal(err)
 		}
-		n2, err := Decode(buf)
+		n2, err := decode(buf)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +213,7 @@ func TestEncodeOmitsUnrepresentableMacRecords(t *testing.T) {
 				Windows: Tables{"en-US": tbl},
 			}
 
-			back, err := Decode(mustEncode(t, info))
+			back, err := decode(mustEncode(t, info))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,11 +285,16 @@ func TestEncodeLongestLast(t *testing.T) {
 	tbl := &Table{Copyright: long, License: short, Description: short + "c"}
 	info := &Info{Windows: Tables{"en-US": tbl}}
 
-	back, err := Decode(mustEncode(t, info))
+	back, err := decode(mustEncode(t, info))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if diff := cmp.Diff(tbl, back.Windows["en-US"]); diff != "" {
 		t.Errorf("round trip failed (-want +got):\n%s", diff)
 	}
+}
+
+// decode decodes a "name" table with a budget sized as for reading a font.
+func decode(data []byte) (*Info, error) {
+	return Decode(data, parser.NewBudget(int64(len(data))))
 }

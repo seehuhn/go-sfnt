@@ -3,25 +3,18 @@
 
 package post
 
-func isMacRoman(names []string) bool {
-	if len(names) != len(macRoman) {
-		return false
-	}
-	for i, name := range macRoman {
-		if names[i] != name {
-			return false
-		}
-	}
-	return true
+import "slices"
+
+// isMacGlyphOrder reports whether names is the standard Macintosh glyph order.
+func isMacGlyphOrder(names []string) bool {
+	return slices.Equal(names, macGlyphNames)
 }
 
-// TODO(voss): this seems to be duplicated at least two times:
-//    mac/encoding.go
-//    post/names.go
-// There is also similar code in cff/charset.go.
-
+// macGlyphNames lists the 258 glyphs of the standard Macintosh glyph order,
+// which a version 1.0 "post" table implies and a version 2.0 table refers to
+// by index.
 // https://developer.apple.com/fonts/TrueType-Reference-Manual/RM06/Chap6post.html
-var macRoman = []string{
+var macGlyphNames = []string{
 	".notdef",          // 0
 	".null",            // 1
 	"nonmarkingreturn", // 2

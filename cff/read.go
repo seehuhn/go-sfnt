@@ -224,12 +224,12 @@ func Read(r parser.ReadSeekSizer, budget *membudget.Budget) (*Font, error) {
 	} else {
 		switch charsetOffs {
 		case 0: // ISOAdobe charset
-			if nGlyphs > len(isoAdobeCharset) {
+			if nGlyphs > isoAdobeCount {
 				return nil, invalidSince("invalid charset")
 			}
 			charset = make([]int32, nGlyphs)
 			for i := range charset {
-				charset[i] = strings.lookup(isoAdobeCharset[i])
+				charset[i] = int32(i)
 			}
 		case 1: // Expert charset
 			if nGlyphs > len(expertCharset) {

@@ -167,7 +167,7 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		return nil, err
 	}
 	if nameData != nil {
-		nameInfo, err := name.Decode(nameData)
+		nameInfo, err := name.Decode(nameData, budget)
 		if err != nil {
 			return nil, fmt.Errorf("name table: %w", err)
 		}

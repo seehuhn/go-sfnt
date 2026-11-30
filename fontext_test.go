@@ -431,7 +431,7 @@ func fontWithPostScriptName(t *testing.T, font *sfnt.Font, psName string) []byte
 	t.Helper()
 
 	return editTables(t, font, func(tables map[string][]byte) {
-		nameInfo, err := name.Decode(tables["name"])
+		nameInfo, err := name.Decode(tables["name"], parser.NewBudget(int64(len(tables["name"]))))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -719,7 +719,7 @@ func TestFontNameDerivedFromUnusableFamily(t *testing.T) {
 		for i, family := range []string{"()", "\x01\x02", " ", "", long} {
 			t.Run(fmt.Sprintf("%s/%d", kind, i), func(t *testing.T) {
 				data := editTables(t, makeFont(), func(tables map[string][]byte) {
-					nameInfo, err := name.Decode(tables["name"])
+					nameInfo, err := name.Decode(tables["name"], parser.NewBudget(int64(len(tables["name"]))))
 					if err != nil {
 						t.Fatal(err)
 					}

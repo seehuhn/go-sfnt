@@ -8,24 +8,6 @@
 // https://en.wikipedia.org/wiki/Mac_OS_Roman
 package mac
 
-// TODO(voss): this seems to be duplicated at least two times:
-//    mac/encoding.go
-//    post/names.go
-// There is also similar code in cff/charset.go.
-
-// Decode decodes a string of MacRoman encoded bytes.
-func Decode(cc []byte) string {
-	rr := make([]rune, len(cc))
-	for i, c := range cc {
-		if c < 128 {
-			rr[i] = rune(c)
-		} else {
-			rr[i] = dec[c-128]
-		}
-	}
-	return string(rr)
-}
-
 // DecodeOne decodes a single MacRoman encoded byte.
 func DecodeOne(c byte) rune {
 	if c < 128 {

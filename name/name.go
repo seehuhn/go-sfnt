@@ -10,8 +10,12 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
+	"unsafe"
 
+	"seehuhn.de/go/membudget"
 	"seehuhn.de/go/sfnt/mac"
 	"seehuhn.de/go/sfnt/parser"
 )
@@ -22,8 +26,9 @@ type Info struct {
 	Windows Tables
 }
 
-// Decode extracts information from the "name" table.
-func Decode(data []byte) (*Info, error) {
+// Decode extracts information from the "name" table.  Allocations are
+// charged against budget.
+func Decode(data []byte, budget *membudget.Budget) (*Info, error) {
 	if len(data) < 6 {
 		return nil, errMalformedNames
 	}
@@ -57,6 +62,15 @@ func Decode(data []byte) (*Info, error) {
 	macTables := make(map[string]*Table)
 	msTables := make(map[string]*Table)
 
+	// Records may share their string storage.  Each stored string is
+	// decoded and charged once, so that a table cannot amplify its size by
+	// pointing many records at the same bytes.
+	type span struct {
+		platformID     uint16 // selects the encoding
+		offset, length int
+	}
+	decoded := make(map[span]string)
+
 recLoop:
 	for i := range numRec {
 		pos := recBase + i*12
@@ -85,34 +99,50 @@ recLoop:
 		nameBytes := data[storageOffset+nameOffset : storageOffset+nameOffset+nameLen]
 
 		// We ignore encodings we don't understand.
-		var val string
-		if platformID == 3 && encodingID == 1 { // Windows, Unicode BMP
-			val = utf16Decode(nameBytes)
-		} else if platformID == 1 && encodingID == 0 { // Macintosh, Roman
-			val = mac.Decode(nameBytes)
-		}
 		// TODO(voss): implement some more encodings
 		// https://unicode.org/Public/MAPPINGS/VENDORS/APPLE/ReadMe.txt
+		if !(platformID == 3 && encodingID == 1) && // Windows, Unicode BMP
+			!(platformID == 1 && encodingID == 0) { // Macintosh, Roman
+			continue recLoop
+		}
+
+		sp := span{platformID, storageOffset + nameOffset, nameLen}
+		val, seen := decoded[sp]
+		if !seen {
+			strLen, strDecode := macRomanLen, macRomanDecode
+			if platformID == 3 {
+				strLen, strDecode = utf16Len, utf16Decode
+			}
+			if err := budget.Charge(strLen(nameBytes)); err != nil {
+				return nil, err
+			}
+			if err := budget.Charge(membudget.MapEntryOverhead); err != nil {
+				return nil, err
+			}
+			val = strDecode(nameBytes)
+			decoded[sp] = val
+		}
 		if val == "" {
 			continue recLoop
 		}
 
-		switch platformID {
-		case 1: // Macintosh
-			t := macTables[key]
-			if t == nil {
-				t = &Table{}
-			}
-			t.set(nameID, val)
-			macTables[key] = t
-		case 3: // Windows
-			t := msTables[key]
-			if t == nil {
-				t = &Table{}
-			}
-			t.set(nameID, val)
-			msTables[key] = t
+		tables := msTables
+		if platformID == 1 {
+			tables = macTables
 		}
+		t := tables[key]
+		if t == nil {
+			if err := budget.Charge(int(unsafe.Sizeof(Table{})) + membudget.MapEntryOverhead); err != nil {
+				return nil, err
+			}
+			t = &Table{}
+			tables[key] = t
+		}
+		// a record adds at most one entry to t.Extra
+		if err := budget.Charge(membudget.MapEntryOverhead); err != nil {
+			return nil, err
+		}
+		t.set(nameID, val)
 	}
 
 	res := &Info{
@@ -140,6 +170,13 @@ func (info *Info) Encode(windowsEncodingID uint16) ([]byte, error) {
 	}
 	var records []*recInfo
 
+	// Many records may hold the same string.  Each distinct string is
+	// encoded once and its bytes shared, so that the cost of encoding grows
+	// with the size of the table written rather than with the number of
+	// records.
+	macData := make(map[string][]byte) // nil if not representable
+	winData := make(map[string][]byte)
+
 	// platform ID 1 (Macintosh)
 	for languageID, tag := range appleBCP {
 		t := info.Mac[tag]
@@ -148,11 +185,19 @@ func (info *Info) Encode(windowsEncodingID uint16) ([]byte, error) {
 		}
 		for _, nameID := range t.keys() {
 			val := t.get(nameID)
-			// A Macintosh record is written in MacRoman, which covers the
-			// Latin scripts only.  Where the string needs more than that, the
-			// record is left out rather than written with the characters
-			// replaced: a reader would take the replacements for the name.
-			if !mac.CanEncode(val) {
+			data, seen := macData[val]
+			if !seen {
+				// A Macintosh record is written in MacRoman, which covers
+				// the Latin scripts only.  Where the string needs more than
+				// that, the record is left out rather than written with the
+				// characters replaced: a reader would take the replacements
+				// for the name.
+				if mac.CanEncode(val) {
+					data = mac.Encode(val)
+				}
+				macData[val] = data
+			}
+			if data == nil {
 				continue
 			}
 			rec := &recInfo{
@@ -160,7 +205,7 @@ func (info *Info) Encode(windowsEncodingID uint16) ([]byte, error) {
 				EncodingID: 0, // Roman
 				LanguageID: languageID,
 				NameID:     uint16(nameID),
-				data:       mac.Encode(val),
+				data:       data,
 			}
 			records = append(records, rec)
 		}
@@ -177,12 +222,17 @@ func (info *Info) Encode(windowsEncodingID uint16) ([]byte, error) {
 		for _, nameID := range t.keys() {
 			val := t.get(nameID)
 			// TODO(voss): implement support for different encodings
+			data, seen := winData[val]
+			if !seen {
+				data = utf16Encode(val)
+				winData[val] = data
+			}
 			rec := &recInfo{
 				PlatformID: 3, // Windows
 				EncodingID: windowsEncodingID,
 				LanguageID: languageID,
 				NameID:     uint16(nameID),
-				data:       utf16Encode(val),
+				data:       data,
 			}
 			records = append(records, rec)
 		}
@@ -270,12 +320,66 @@ func utf16Encode(s string) []byte {
 	return res
 }
 
+// utf16Decode decodes a UTF-16BE string.  Unpaired surrogates become
+// U+FFFD, and a trailing odd byte is ignored.
 func utf16Decode(buf []byte) string {
-	var nameWords []uint16
-	for i := 0; i+1 < len(buf); i += 2 {
-		nameWords = append(nameWords, uint16(buf[i])<<8|uint16(buf[i+1]))
+	var b strings.Builder
+	b.Grow(utf16Len(buf))
+	for i := 0; i+1 < len(buf); {
+		r, n := utf16Rune(buf, i)
+		b.WriteRune(r)
+		i += n
 	}
-	return string(utf16.Decode(nameWords))
+	return b.String()
+}
+
+// utf16Len returns the length in bytes of the UTF-8 form of the UTF-16BE
+// string buf, as decoded by utf16Decode.
+func utf16Len(buf []byte) int {
+	total := 0
+	for i := 0; i+1 < len(buf); {
+		r, n := utf16Rune(buf, i)
+		total += utf8.RuneLen(r)
+		i += n
+	}
+	return total
+}
+
+// utf16Rune decodes the UTF-16BE character starting at buf[i], which must be
+// followed by at least one more byte.  It returns the character and the
+// number of bytes it occupies.
+func utf16Rune(buf []byte, i int) (rune, int) {
+	r := rune(buf[i])<<8 | rune(buf[i+1])
+	if !utf16.IsSurrogate(r) {
+		return r, 2
+	}
+	if i+3 < len(buf) {
+		r2 := rune(buf[i+2])<<8 | rune(buf[i+3])
+		if pair := utf16.DecodeRune(r, r2); pair != utf8.RuneError {
+			return pair, 4
+		}
+	}
+	return utf8.RuneError, 2
+}
+
+// macRomanDecode decodes a MacRoman string.
+func macRomanDecode(buf []byte) string {
+	var b strings.Builder
+	b.Grow(macRomanLen(buf))
+	for _, c := range buf {
+		b.WriteRune(mac.DecodeOne(c))
+	}
+	return b.String()
+}
+
+// macRomanLen returns the length in bytes of the UTF-8 form of the MacRoman
+// string buf.
+func macRomanLen(buf []byte) int {
+	total := 0
+	for _, c := range buf {
+		total += utf8.RuneLen(mac.DecodeOne(c))
+	}
+	return total
 }
 
 var errMalformedNames = &parser.InvalidFontError{
