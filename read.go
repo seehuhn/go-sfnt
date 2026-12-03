@@ -70,7 +70,7 @@ func ReadFile(fname string) (*Font, error) {
 //
 // All memory allocated while parsing is charged against budget, which
 // bounds the total a single call may use.  Use [parser.NewBudget] to size
-// a budget in proportion to the input.
+// a budget in proportion to the input.  The budget must not be nil.
 func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 	rr, ok := r.(io.ReaderAt)
 	if !ok {
@@ -240,6 +240,7 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		// A font without usable metrics is written out with one zero width per
 		// glyph, so the widths are materialized even when hmtx supplies none;
 		// otherwise a write/read cycle would turn the nil into zeros.
+		o.Names = glyphNamesFromPost(postInfo, len(o.Glyphs))
 		o.Widths = make([]float64, len(o.Glyphs))
 		if hmtxInfo != nil && len(hmtxInfo.Widths) > 0 {
 			// hmtx widths are in UnitsPerEm.  Convert to CFF2 design units
@@ -337,12 +338,7 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 			widths = hmtxInfo.Widths
 		}
 
-		var names []string
-		if postInfo != nil && postInfo.Names != nil {
-			names = make([]string, len(ttGlyphs))
-			// excess names are dropped, missing names are left blank
-			copy(names, postInfo.Names)
-		}
+		names := glyphNamesFromPost(postInfo, len(ttGlyphs))
 		Outlines = &glyf.Outlines{
 			Widths: widths,
 			Glyphs: ttGlyphs,
@@ -496,27 +492,27 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		info.CapHeight = os2Info.CapHeight
 		info.XHeight = os2Info.XHeight
 	}
-	if info.CapHeight == 0 {
-		if c := cmapBest(); c != nil {
-			info.CapHeight = info.measureHeight(c, type1.CapHeightChars)
-		}
-	}
-	if info.XHeight == 0 {
-		if c := cmapBest(); c != nil {
-			info.XHeight = info.measureHeight(c, type1.XHeightChars)
-		}
-	}
 
 	if postInfo != nil {
 		info.ItalicAngle = postInfo.ItalicAngle
 	} else if fontInfo != nil {
 		info.ItalicAngle = fontInfo.ItalicAngle
-	} else if hmtxInfo != nil {
-		info.ItalicAngle = hmtxInfo.CaretAngle * 180 / math.Pi
+	} else if hmtxInfo != nil && (hmtxInfo.CaretSlopeRise != 0 || hmtxInfo.CaretSlopeRun != 0) {
+		info.ItalicAngle = hmtx.CaretAngle(hmtxInfo.CaretSlopeRise, hmtxInfo.CaretSlopeRun) * 180 / math.Pi
 	}
 	// Round the italic angle so that the value can be exactly represented
 	// in the post table.
 	info.ItalicAngle = math.Round(info.ItalicAngle*65536) / 65536
+
+	// make the write-time derivation explicit so that a round trip is stable
+	if hmtxInfo != nil {
+		info.CaretSlopeRise = hmtxInfo.CaretSlopeRise
+		info.CaretSlopeRun = hmtxInfo.CaretSlopeRun
+		info.CaretOffset = hmtxInfo.CaretOffset
+	}
+	if info.CaretSlopeRise == 0 && info.CaretSlopeRun == 0 {
+		info.CaretSlopeRise, info.CaretSlopeRun = hmtx.CaretSlope(info.ItalicAngle / 180 * math.Pi)
+	}
 
 	if postInfo != nil {
 		info.UnderlinePosition = funit.Float64(postInfo.UnderlinePosition)
@@ -570,6 +566,28 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 	}
 
 	if os2Info != nil {
+		info.FamilyClass = os2Info.FamilyClass
+		info.Panose = os2Info.Panose
+		info.Vendor = os2Info.Vendor
+		info.StrikeoutSize = os2Info.StrikeoutSize
+		info.StrikeoutPosition = os2Info.StrikeoutPosition
+		info.Subscript = ScriptMetrics{
+			XSize:   os2Info.SubscriptXSize,
+			YSize:   os2Info.SubscriptYSize,
+			XOffset: os2Info.SubscriptXOffset,
+			YOffset: os2Info.SubscriptYOffset,
+		}
+		info.Superscript = ScriptMetrics{
+			XSize:   os2Info.SuperscriptXSize,
+			YSize:   os2Info.SuperscriptYSize,
+			XOffset: os2Info.SuperscriptXOffset,
+			YOffset: os2Info.SuperscriptYOffset,
+		}
+		info.PermNoSubsetting = os2Info.PermNoSubsetting
+		info.PermOnlyBitmap = os2Info.PermOnlyBitmap
+		info.DefaultChar = os2Info.DefaultChar
+		info.BreakChar = os2Info.BreakChar
+
 		switch os2Info.FamilyClass >> 8 {
 		case 1, 2, 3, 4, 5, 7:
 			info.IsSerif = true
@@ -691,8 +709,11 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 			}
 		}
 	}
-	if info.Fvar != nil && len(info.Fvar.Axes) == 0 {
-		info.Fvar = nil
+	if info.Fvar != nil {
+		widenAxisRanges(info.Fvar)
+		if checkFvar(info.Fvar) != nil {
+			info.Fvar = nil
+		}
 	}
 	if info.Fvar != nil {
 		axisCount := len(info.Fvar.Axes)
@@ -788,6 +809,8 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		}
 	}
 
+	info.dropInvalidVariations()
+
 	// STAT does not depend on fvar, so a static font can carry it too
 	if dir.Has("STAT") {
 		statFd, err := dir.TableReader(rr, "STAT")
@@ -805,7 +828,7 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 	// canonicalize the NameID fields so they match what Write would assign;
 	// this keeps read-write-read round trips stable even when the file's
 	// stored IDs use a different numbering.
-	canonicalizeVariationNames(info.Fvar, info.Stat)
+	info.readNames(nameTable)
 
 	return info, nil
 }
@@ -1098,4 +1121,16 @@ func sortedCMapKeys(table cmap.Table) []cmap.Key {
 			cmp.Compare(a.Language, b.Language))
 	})
 	return keys
+}
+
+// glyphNamesFromPost returns the glyph names from the post table, adjusted to
+// numGlyphs entries.  The result is nil if the table gives no names.  Excess
+// names are dropped and missing names are left blank.
+func glyphNamesFromPost(postInfo *post.Info, numGlyphs int) []string {
+	if postInfo == nil || postInfo.Names == nil {
+		return nil
+	}
+	names := make([]string, numGlyphs)
+	copy(names, postInfo.Names)
+	return names
 }

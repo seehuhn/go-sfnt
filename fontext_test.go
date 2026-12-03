@@ -1095,7 +1095,10 @@ func TestReadWWSNamesWithFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 		info.IsWWS = true
-		tables["OS/2"] = info.Encode()
+		tables["OS/2"], err = info.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	f1 := readBack(t, data)

@@ -8,6 +8,7 @@ package post
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 
@@ -24,13 +25,23 @@ type Info struct {
 	UnderlineThickness funit.Int16 // Underline thickness
 	IsFixedPitch       bool
 
-	Names []string // can be nil
+	// Names, if non-nil, holds the glyph names, indexed by glyph ID.  Each
+	// entry is either a valid glyph name, as described at
+	// [IsValidGlyphName], or the empty string for a glyph without a name.
+	// The name of glyph 0 is normally ".notdef".  No other glyph is named
+	// ".notdef", since this name is how the table marks a glyph without a
+	// name.
+	Names []string
 }
 
 // Read reads the "post" table from r.  Allocations are charged against budget.
 // The slice in the .Names field in the returned structure, if non-nil,
 // must not be modified.
 // The function may read r beyond the end of the table.
+//
+// A glyph other than glyph 0 which the table names ".notdef", or whose name
+// is not a valid glyph name, reads as a glyph without a name.  Glyph 0 reads
+// as ".notdef" if its name is not a valid glyph name.
 func Read(r parser.ReadSeekSizer, budget *membudget.Budget) (*Info, error) {
 	p := parser.New(r, budget)
 
@@ -83,6 +94,14 @@ func Read(r parser.ReadSeekSizer, budget *membudget.Budget) (*Info, error) {
 				}
 				info.Names[i] = names[idx]
 			}
+			if name := info.Names[i]; name == ".notdef" || !IsValidGlyphName(name) {
+				// a nameless glyph 0 is written, and hence read, as ".notdef"
+				if i == 0 {
+					info.Names[i] = ".notdef"
+				} else {
+					info.Names[i] = ""
+				}
+			}
 		}
 
 	case 0x00030000:
@@ -102,8 +121,9 @@ func Read(r parser.ReadSeekSizer, budget *membudget.Budget) (*Info, error) {
 	return info, nil
 }
 
-// Encode encodes the "post" table.
-func (info *Info) Encode() []byte {
+// Encode encodes the "post" table.  An error is returned if a glyph name is
+// not valid, or if the names do not fit into the table.
+func (info *Info) Encode() ([]byte, error) {
 	var version uint32
 	if info.Names == nil {
 		version = 0x00030000
@@ -127,19 +147,34 @@ func (info *Info) Encode() []byte {
 
 	if version == 0x00020000 {
 		numGlyphs := len(info.Names)
+		if numGlyphs > math.MaxUint16 {
+			return nil, fmt.Errorf("post: too many glyphs (%d)", numGlyphs)
+		}
 		buf.Write([]byte{byte(numGlyphs >> 8), byte(numGlyphs)})
 
-		mac := make(map[string]int, len(macGlyphNames))
+		// the empty name is written as .notdef, index 0
+		index := make(map[string]int, len(macGlyphNames)+1)
 		for i, name := range macGlyphNames {
-			mac[name] = i
+			index[name] = i
 		}
+		index[""] = 0
+
 		var stringData []byte
 		numStrings := 0
-
-		for _, name := range info.Names {
-			idx, ok := mac[name]
+		for i, name := range info.Names {
+			if i > 0 && name == ".notdef" {
+				return nil, fmt.Errorf("post: glyph %d named .notdef", i)
+			}
+			idx, ok := index[name]
 			if !ok {
+				if !IsValidGlyphName(name) {
+					return nil, fmt.Errorf("post: invalid glyph name %q", name)
+				}
 				idx = len(macGlyphNames) + numStrings
+				if idx > math.MaxUint16 {
+					return nil, errTooManyNames
+				}
+				index[name] = idx
 				stringData = append(stringData, byte(len(name)))
 				stringData = append(stringData, name...)
 				numStrings++
@@ -149,7 +184,28 @@ func (info *Info) Encode() []byte {
 		buf.Write(stringData)
 	}
 
-	return buf.Bytes()
+	return buf.Bytes(), nil
+}
+
+var errTooManyNames = errors.New("post: too many distinct glyph names")
+
+// maxGlyphNameLength is the maximum length of a glyph name.
+const maxGlyphNameLength = 63
+
+// IsValidGlyphName reports whether s can be stored as a glyph name in a
+// "post" table: a non-empty string of at most 63 characters from the set
+// A-Z, a-z, 0-9, "." and "_".
+func IsValidGlyphName(s string) bool {
+	if len(s) == 0 || len(s) > maxGlyphNameLength {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !('A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '.' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 type postEnc struct {

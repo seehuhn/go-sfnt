@@ -83,10 +83,7 @@ func TestInstanceDefaultIdentity(t *testing.T) {
 	o := buildVarCFF2()
 	coords := []variation.F2Dot14{0} // default instance
 
-	static, err := o.Instance(coords, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	static := o.Instance(coords, nil)
 
 	if static.NumGlyphs() != o.NumGlyphs() {
 		t.Fatalf("glyph count = %d, want %d", static.NumGlyphs(), o.NumGlyphs())
@@ -126,10 +123,7 @@ func TestInstanceAtPlusOne(t *testing.T) {
 	o := buildVarCFF2()
 	coords := []variation.F2Dot14{variation.F2Dot14FromFloat(1)}
 
-	static, err := o.Instance(coords, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	static := o.Instance(coords, nil)
 
 	g := static.Glyphs[1]
 
@@ -173,10 +167,7 @@ func TestInstanceNilVarStore(t *testing.T) {
 		Widths:  []float64{400},
 		Private: []*PrivateCFF2{newPrivateCFF2()},
 	}
-	static, err := o.Instance(nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	static := o.Instance(nil, nil)
 	if got := static.Glyphs[0].Width; got != 400 {
 		t.Errorf("width = %v, want 400", got)
 	}
@@ -191,10 +182,7 @@ func TestInstanceNilVarStore(t *testing.T) {
 // precedence, with negatives clamped to zero.
 func TestInstanceExplicitWidths(t *testing.T) {
 	o := buildVarCFF2()
-	static, err := o.Instance([]variation.F2Dot14{0}, []float64{700, -5})
-	if err != nil {
-		t.Fatal(err)
-	}
+	static := o.Instance([]variation.F2Dot14{0}, []float64{700, -5})
 	if got := static.Glyphs[0].Width; got != 700 {
 		t.Errorf("glyph 0 width = %v, want 700", got)
 	}
@@ -207,10 +195,7 @@ func TestInstanceExplicitWidths(t *testing.T) {
 // and reads it back, checking that the outlines and widths survive.
 func TestInstanceCFF1RoundTrip(t *testing.T) {
 	o := buildVarCFF2()
-	static, err := o.Instance([]variation.F2Dot14{variation.F2Dot14FromFloat(1)}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	static := o.Instance([]variation.F2Dot14{variation.F2Dot14FromFloat(1)}, nil)
 
 	font := &Font{
 		FontInfo: &type1.FontInfo{

@@ -76,7 +76,7 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 	if err := f.checkNumGlyphs(); err != nil {
 		return 0, err
 	}
-	if err := f.checkOpticalSize(); err != nil {
+	if err := f.checkStyleFlags(); err != nil {
 		return 0, err
 	}
 	if f.IsWWS && (f.WWSFamily != "" || f.WWSSubfamily != "") {
@@ -88,7 +88,13 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 	// name-ID coordination for the variation tables must precede makeName so
 	// that the allocated strings can be registered in the "name" table.  The
 	// returned tables are clones; the caller's Font is never mutated.
-	fvarTable, statTable, nameExtra := f.assignVariationNameIDs()
+	if err := f.checkExtraNames(); err != nil {
+		return 0, err
+	}
+	fvarTable, statTable, nameExtra, err := f.assignVariationNameIDs()
+	if err != nil {
+		return 0, err
+	}
 
 	// computed once, since for CFF outlines this walks every glyph path
 	extents := f.glyphExtents()
@@ -117,7 +123,10 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 		tableData["cmap"] = f.CMapTable.Encode()
 	}
 
-	tableData["OS/2"] = f.makeOS2()
+	tableData["OS/2"], err = f.makeOS2()
+	if err != nil {
+		return 0, err
+	}
 	nameData, err := f.makeName(nameExtra)
 	if err != nil {
 		return 0, err
@@ -167,6 +176,9 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 
 	tableData["head"] = f.makeHead(locaFormat)
 
+	if err := f.checkVariationAxes(); err != nil {
+		return 0, err
+	}
 	if err := f.checkVariations(); err != nil {
 		return 0, err
 	}
@@ -242,22 +254,47 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 	return header.Write(w, scalerType, tableData)
 }
 
-// assignVariationNameIDs clones the font's "fvar" and "STAT" tables and
-// assigns deterministic "name" table IDs (>= 256) to their name strings via
-// [canonicalizeVariationNames].  It returns the clones together with the
-// strings to register in the "name" table, keyed by the allocated ID.  The
-// caller's Font is never mutated.
-func (f *Font) assignVariationNameIDs() (*fvar.Table, *stat.Table, map[name.ID]string) {
-	var fv *fvar.Table
-	if f.Fvar != nil {
-		fv = cloneFvar(f.Fvar)
+// assignVariationNameIDs returns copies of the font's "fvar" and "STAT"
+// tables with deterministic "name" table IDs (>= 256) assigned to their name
+// strings, together with the strings to register in the "name" table, keyed
+// by ID; the font's ExtraNames are included.
+//
+// IDs used by ExtraNames or referred to by feature parameters are not
+// allocated, so that reading the font back assigns the same IDs.
+func (f *Font) assignVariationNameIDs() (*fvar.Table, *stat.Table, map[name.ID]string, error) {
+	fp := featureParamNameSet(f.Gsub, f.Gpos)
+	fv, st, extra, err := cloneVariationNames(f.Fvar, f.Stat, reservedNameIDs(f.ExtraNames, fp))
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	var st *stat.Table
-	if f.Stat != nil {
-		st = cloneStat(f.Stat)
+	if len(f.ExtraNames) > 0 {
+		if extra == nil {
+			extra = make(map[name.ID]string, len(f.ExtraNames))
+		}
+		maps.Copy(extra, f.ExtraNames)
 	}
-	extra := canonicalizeVariationNames(fv, st)
-	return fv, st, extra
+	return fv, st, extra, nil
+}
+
+// checkExtraNames verifies that the keys and values of ExtraNames can be
+// stored in the "name" table.
+func (f *Font) checkExtraNames() error {
+	if len(f.ExtraNames) == 0 {
+		return nil
+	}
+	preserved := preservedVariationNameIDs(f.Fvar, f.Stat)
+	for id, val := range f.ExtraNames {
+		if preserved[id] {
+			return fmt.Errorf("sfnt: extra name ID %d is used by a variation table", id)
+		}
+		if id < minExtraNameID || id > maxExtraNameID {
+			return fmt.Errorf("sfnt: extra name ID %d out of range", id)
+		}
+		if val == "" {
+			return fmt.Errorf("sfnt: empty string for extra name ID %d", id)
+		}
+	}
+	return nil
 }
 
 // WriteTrueTypePDF writes the binary form of a TrueType font to the given
@@ -387,12 +424,11 @@ func (f *Font) checkNumGlyphs() error {
 	return nil
 }
 
-// checkOpticalSize verifies that the optical size range can be stored in the
-// "OS/2" table.
-func (f *Font) checkOpticalSize() error {
-	if o := f.OpticalSize; o != (os2.OpticalSize{}) && !o.Valid() {
-		return fmt.Errorf("sfnt: invalid optical size range %d...%d",
-			o.Lower, o.Upper)
+// checkStyleFlags verifies that the regular flag is not combined with the
+// italic, oblique or bold flag, which the "OS/2" table cannot express.
+func (f *Font) checkStyleFlags() error {
+	if f.IsRegular && (f.IsItalic || f.IsOblique || f.IsBold) {
+		return errors.New("sfnt: IsRegular set with IsItalic, IsOblique or IsBold")
 	}
 	return nil
 }
@@ -445,13 +481,21 @@ func (f *Font) makeHmtx(extents []funit.Rect16) ([]byte, []byte, error) {
 
 	hheaAscent, hheaDescent, hheaLineGap := f.hheaMetrics()
 
+	rise, run := f.CaretSlopeRise, f.CaretSlopeRun
+	if rise == 0 && run == 0 {
+		rise, run = hmtx.CaretSlope(f.ItalicAngle / 180 * math.Pi)
+	}
+
 	hmtxInfo := &hmtx.Info{
 		Widths:       widths,
 		GlyphExtents: extents,
 		Ascent:       hheaAscent,
 		Descent:      hheaDescent,
 		LineGap:      hheaLineGap,
-		CaretAngle:   f.ItalicAngle / 180 * math.Pi,
+
+		CaretSlopeRise: rise,
+		CaretSlopeRun:  run,
+		CaretOffset:    f.CaretOffset,
 	}
 
 	hheaData, hmtxData := hmtxInfo.Encode()
@@ -516,7 +560,7 @@ func (f *Font) makeVmtx(extents []funit.Rect16) ([]byte, []byte, error) {
 	return vheaData, vmtxData, nil
 }
 
-func (f *Font) makeOS2() []byte {
+func (f *Font) makeOS2() ([]byte, error) {
 	// OS/2 xAvgCharWidth is in UnitsPerEm units.
 	upm := float64(f.UnitsPerEm)
 	avgGlyphWidth := 0
@@ -531,11 +575,13 @@ func (f *Font) makeOS2() []byte {
 		avgGlyphWidth = (avgGlyphWidth + count/2) / count
 	}
 
-	var familyClass int16
-	if f.IsSerif {
-		familyClass = 3 << 8
-	} else if f.IsScript {
-		familyClass = 10 << 8
+	familyClass := f.FamilyClass
+	if familyClass == 0 {
+		if f.IsSerif {
+			familyClass = 3 << 8
+		} else if f.IsScript {
+			familyClass = 10 << 8
+		}
 	}
 
 	var firstCharIndex, lastCharIndex uint16
@@ -578,12 +624,30 @@ func (f *Font) makeOS2() []byte {
 
 		AvgGlyphWidth: clamp.Int16[funit.Int16](float64(avgGlyphWidth)),
 
+		SubscriptXSize:     f.Subscript.XSize,
+		SubscriptYSize:     f.Subscript.YSize,
+		SubscriptXOffset:   f.Subscript.XOffset,
+		SubscriptYOffset:   f.Subscript.YOffset,
+		SuperscriptXSize:   f.Superscript.XSize,
+		SuperscriptYSize:   f.Superscript.YSize,
+		SuperscriptXOffset: f.Superscript.XOffset,
+		SuperscriptYOffset: f.Superscript.YOffset,
+		StrikeoutSize:      f.StrikeoutSize,
+		StrikeoutPosition:  f.StrikeoutPosition,
+
 		FamilyClass: familyClass,
+		Panose:      f.Panose,
+		Vendor:      f.Vendor,
+
+		DefaultChar: f.DefaultChar,
+		BreakChar:   f.BreakChar,
 
 		CodePageRange: f.CodePageRange,
 		UnicodeRange:  f.UnicodeRange,
 
-		PermUse: f.PermUse,
+		PermUse:          f.PermUse,
+		PermNoSubsetting: f.PermNoSubsetting,
+		PermOnlyBitmap:   f.PermOnlyBitmap,
 	}
 	return os2Info.Encode()
 }
@@ -650,14 +714,21 @@ func (f *Font) makePost() ([]byte, error) {
 		UnderlineThickness: r(f.UnderlineThickness),
 		IsFixedPitch:       f.IsFixedPitch(),
 	}
-	if outlines, ok := f.Outlines.(*glyf.Outlines); ok && outlines.Names != nil {
-		if len(outlines.Names) != f.NumGlyphs() {
-			return nil, fmt.Errorf("sfnt: glyph name count %d does not match glyph count %d",
-				len(outlines.Names), f.NumGlyphs())
-		}
-		postInfo.Names = outlines.Names
+	var names []string
+	switch o := f.Outlines.(type) {
+	case *glyf.Outlines:
+		names = o.Names
+	case *cff.OutlinesCFF2:
+		names = o.Names
 	}
-	return postInfo.Encode(), nil
+	if names != nil {
+		if len(names) != f.NumGlyphs() {
+			return nil, fmt.Errorf("sfnt: glyph name count %d does not match glyph count %d",
+				len(names), f.NumGlyphs())
+		}
+		postInfo.Names = names
+	}
+	return postInfo.Encode()
 }
 
 func (f *Font) makeCFF2(outlines *cff.OutlinesCFF2) ([]byte, error) {
@@ -689,24 +760,62 @@ func (f *Font) makeCFF(outlines *cff.Outlines) ([]byte, error) {
 }
 
 // InstallCMap replaces the cmap table in the font with the given subtable.
-// If the subtable cannot be encoded, for example because the mapping does not
+//
+// A [cmap.Format12] subtable is installed for the Unicode platform (0, 4)
+// and for Windows (3, 10).  If it maps any code points in the Basic
+// Multilingual Plane, and if these mappings fit into a format 4 subtable,
+// this subtable is also installed for (0, 3) and (3, 1).  All other
+// subtables are installed unchanged for (0, 3) and (3, 1) if they only use
+// code points up to 0xFFFF, and for (0, 4) and (3, 10) otherwise.
+//
+// If a subtable cannot be encoded, for example because the mapping does not
 // fit into the subtable format, an error is returned and the font is
 // unchanged.
 func (f *Font) InstallCMap(s cmap.Subtable) error {
-	uniEncoding := uint16(3)
-	winEncoding := uint16(1)
-	if _, high := s.CodeRange(); high > 0xFFFF {
-		uniEncoding = 4
-		winEncoding = 10
+	var res cmap.Table
+	if s12, ok := s.(cmap.Format12); ok {
+		data, err := s12.Encode(0)
+		if err != nil {
+			return err
+		}
+		res = cmap.Table{
+			{PlatformID: 0, EncodingID: 4}:  data,
+			{PlatformID: 3, EncodingID: 10}: data,
+		}
+
+		bmp := cmap.Format4{}
+		for code, gid := range s12 {
+			if code <= 0xFFFF {
+				bmp[uint16(code)] = gid
+			}
+		}
+		if len(bmp) > 0 {
+			// the format 4 subtable is recommended, but not required
+			data4, err := bmp.Encode(0)
+			if err == nil {
+				res[cmap.Key{PlatformID: 0, EncodingID: 3}] = data4
+				res[cmap.Key{PlatformID: 3, EncodingID: 1}] = data4
+			} else if !errors.Is(err, cmap.ErrTooLarge) {
+				return err
+			}
+		}
+	} else {
+		uniEncoding := uint16(3)
+		winEncoding := uint16(1)
+		if _, high := s.CodeRange(); high > 0xFFFF {
+			uniEncoding = 4
+			winEncoding = 10
+		}
+		data, err := s.Encode(0)
+		if err != nil {
+			return err
+		}
+		res = cmap.Table{
+			{PlatformID: 0, EncodingID: uniEncoding}: data,
+			{PlatformID: 3, EncodingID: winEncoding}: data,
+		}
 	}
-	cmapSubtable, err := s.Encode(0)
-	if err != nil {
-		return err
-	}
-	f.CMapTable = cmap.Table{
-		{PlatformID: 0, EncodingID: uniEncoding}: cmapSubtable,
-		{PlatformID: 3, EncodingID: winEncoding}: cmapSubtable,
-	}
+	f.CMapTable = res
 	return nil
 }
 

@@ -264,6 +264,8 @@ func appendOffsets(buf []byte, offs []uint16, indices []int) []byte {
 //
 // https://docs.microsoft.com/en-us/typography/opentype/spec/chapter2#sequence-context-format-1-simple-glyph-contexts
 type SeqContext1 struct {
+	// Cov maps each covered glyph to its index in Rules.  The indices are
+	// 0..n-1 as described at [coverage.Table].
 	Cov   coverage.Table
 	Rules [][]*SeqRule // indexed by coverage index
 }

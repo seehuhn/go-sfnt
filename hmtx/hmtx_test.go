@@ -22,10 +22,10 @@ func TestRoundTrip(t *testing.T) {
 			{LLx: 30, LLy: 0, URx: 300, URy: 100},
 			{LLx: 40, LLy: 0, URx: 300, URy: 100},
 		},
-		Ascent:      100,
-		Descent:     -100,
-		LineGap:     120,
-		CaretAngle:  math.Pi / 180 * 10,
+		Ascent:         100,
+		Descent:        -100,
+		LineGap:        120,
+		CaretSlopeRise: 100, CaretSlopeRun: -29,
 		CaretOffset: 2,
 	}
 	hhea, hmtx := i1.Encode()
@@ -45,8 +45,9 @@ func TestRoundTrip(t *testing.T) {
 	if i1.LineGap != i2.LineGap {
 		t.Errorf("line gap differs: %d vs %d", i1.LineGap, i2.LineGap)
 	}
-	if math.Abs(i1.CaretAngle-i2.CaretAngle) > 1e-4 {
-		t.Errorf("caret angle differs: %g vs %g", i1.CaretAngle, i2.CaretAngle)
+	if i1.CaretSlopeRise != i2.CaretSlopeRise || i1.CaretSlopeRun != i2.CaretSlopeRun {
+		t.Errorf("caret slope differs: %d/%d vs %d/%d",
+			i1.CaretSlopeRise, i1.CaretSlopeRun, i2.CaretSlopeRise, i2.CaretSlopeRun)
 	}
 	if i1.CaretOffset != i2.CaretOffset {
 		t.Errorf("caret offset differs: %d vs %d", i1.CaretOffset, i2.CaretOffset)
@@ -81,10 +82,10 @@ func TestLengths(t *testing.T) {
 			{LLx: 30, LLy: 0, URx: 100, URy: 100},
 			{LLx: 40, LLy: 0, URx: 100, URy: 100},
 		},
-		Ascent:      0,
-		Descent:     0,
-		LineGap:     0,
-		CaretAngle:  0,
+		Ascent:         0,
+		Descent:        0,
+		LineGap:        0,
+		CaretSlopeRise: 1, CaretSlopeRun: 0,
 		CaretOffset: 0,
 	}
 	hhea, hmtx := info.Encode()
@@ -164,19 +165,17 @@ func FuzzBestRational2(f *testing.F) {
 }
 
 func TestAngle(t *testing.T) {
-	rise, run := fromAngle(0)
+	rise, run := CaretSlope(0)
 	if rise != 1 || run != 0 {
 		t.Errorf("rise=%d, run=%d", rise, run)
 	}
 
-	// TODO(voss): is this the right answer?
-	rise, run = fromAngle(-math.Pi / 4)
+	rise, run = CaretSlope(-math.Pi / 4)
 	if rise != 1 || run != 1 {
 		t.Errorf("rise=%d, run=%d", rise, run)
 	}
 
-	// TODO(voss): is this the right answer?
-	rise, run = fromAngle(-math.Pi / 2)
+	rise, run = CaretSlope(-math.Pi / 2)
 	if rise != 0 || run != 1 {
 		t.Errorf("rise=%d, run=%d", rise, run)
 	}
@@ -199,7 +198,7 @@ func FuzzAngle(f *testing.F) {
 			a = -a
 		}
 
-		rise2, run2 := fromAngle(toAngle(rise, run))
+		rise2, run2 := CaretSlope(CaretAngle(rise, run))
 		if rise/a != rise2 || run/a != run2 {
 			t.Errorf("%d/%d != %d/%d", rise/a, run/a, rise2, run2)
 		}
@@ -215,10 +214,10 @@ func FuzzHmtx(f *testing.F) {
 			{LLx: 30, LLy: 0, URx: 300, URy: 100},
 			{LLx: 40, LLy: 0, URx: 300, URy: 100},
 		},
-		Ascent:      100,
-		Descent:     -100,
-		LineGap:     120,
-		CaretAngle:  math.Pi / 180 * 10,
+		Ascent:         100,
+		Descent:        -100,
+		LineGap:        120,
+		CaretSlopeRise: 100, CaretSlopeRun: -29,
 		CaretOffset: 2,
 	}
 	hhea, hmtx := i1.Encode()

@@ -22,6 +22,7 @@ import (
 	"seehuhn.de/go/sfnt/fvar"
 	"seehuhn.de/go/sfnt/glyf"
 	"seehuhn.de/go/sfnt/glyph"
+	"seehuhn.de/go/sfnt/hmtx"
 	"seehuhn.de/go/sfnt/internal/debug"
 	"seehuhn.de/go/sfnt/opentype/device"
 	"seehuhn.de/go/sfnt/opentype/gtab"
@@ -418,6 +419,30 @@ func TestInstantiateNaming(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.flags, flagsOf(inst)); diff != "" {
 				t.Errorf("%v: style flags (-want +got):\n%s", tc.coords, diff)
+			}
+		}
+	})
+
+	// The slant of the "slnt" axis is the italic angle of the instance, and
+	// an unset caret slope follows it.
+	t.Run("slant-angle", func(t *testing.T) {
+		f := varFontWithAxis(fvar.Axis{Tag: "slnt", Min: -12, Default: 0, Max: 0, Name: "Slant"})
+		f.CaretSlopeRise, f.CaretSlopeRun = 0, 0
+		for _, slant := range []float64{0, -6.5, -12} {
+			inst, err := f.Instantiate(map[string]float64{"slnt": slant})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inst.ItalicAngle != slant {
+				t.Errorf("slnt %g: ItalicAngle = %g", slant, inst.ItalicAngle)
+			}
+			rise, run := hmtx.CaretSlope(slant / 180 * math.Pi)
+			if inst.CaretSlopeRise != rise || inst.CaretSlopeRun != run {
+				t.Errorf("slnt %g: caret slope %d/%d, want %d/%d",
+					slant, inst.CaretSlopeRise, inst.CaretSlopeRun, rise, run)
+			}
+			if got := readBack(t, writeFont(t, inst)).ItalicAngle; got != slant {
+				t.Errorf("slnt %g: ItalicAngle after round trip = %g", slant, got)
 			}
 		}
 	})
@@ -1118,5 +1143,21 @@ func TestInstantiateRange(t *testing.T) {
 				t.Error("out-of-range value accepted")
 			}
 		})
+	}
+}
+
+// TestInstantiateStoredHeightZero checks that MVAR deltas apply to the stored
+// cap height, even where that is 0 and the font has glyphs to measure.
+func TestInstantiateStoredHeightZero(t *testing.T) {
+	f := debug.MakeVarFont()
+	exp := debug.MakeVarFontExpect()
+	f.CapHeight = 0
+
+	inst, err := f.Instantiate(map[string]float64{"wght": 900, "wdth": 75})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := inst.CapHeight, funit.Int16(math.Floor(exp.CphtDelta+0.5)); got != want {
+		t.Errorf("CapHeight = %d, want %d", got, want)
 	}
 }

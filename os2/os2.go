@@ -8,8 +8,10 @@ package os2
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"seehuhn.de/go/postscript/funit"
 
@@ -21,9 +23,11 @@ type Info struct {
 	WeightClass Weight
 	WidthClass  Width
 
-	IsBold    bool // glyphs are emboldened
-	IsItalic  bool // font contains italic or oblique glyphs
-	IsRegular bool // glyphs are in the standard weight/style for the font
+	IsBold   bool // glyphs are emboldened
+	IsItalic bool // font contains italic or oblique glyphs
+	// IsRegular indicates that the glyphs are in the standard weight and
+	// style for the font.  It cannot be combined with IsBold or IsItalic.
+	IsRegular bool
 	IsOblique bool // font contains oblique glyphs
 	IsWWS     bool // family and subfamily names follow the WWS model
 
@@ -53,7 +57,17 @@ type Info struct {
 
 	FamilyClass int16    // https://docs.microsoft.com/en-us/typography/opentype/spec/ibmfc
 	Panose      [10]byte // https://monotype.github.io/panose/
-	Vendor      string   // https://docs.microsoft.com/en-us/typography/opentype/spec/os2#achvendid
+	// Vendor is the font vendor identifier: at most four printable ASCII
+	// characters, stored padded with spaces.  Read removes trailing spaces,
+	// and returns the empty string for an identifier containing other
+	// characters.
+	Vendor string // https://docs.microsoft.com/en-us/typography/opentype/spec/os2#achvendid
+
+	// DefaultChar and BreakChar are the Unicode code points of the glyph used
+	// for characters missing from the font, and of the word break character.
+	// They are stored in tables of version 2 and later.
+	DefaultChar uint16
+	BreakChar   uint16
 
 	UnicodeRange  UnicodeRange
 	CodePageRange CodePageRange
@@ -152,7 +166,7 @@ func Read(r io.Reader) (*Info, error) {
 
 		FamilyClass: v0.FamilyClass,
 		Panose:      v0.Panose,
-		Vendor:      string(v0.VendID[:]),
+		Vendor:      readVendor(v0.VendID),
 
 		UnicodeRange: v0.UnicodeRange,
 
@@ -214,6 +228,8 @@ func Read(r io.Reader) (*Info, error) {
 	if v2.CapHeight > 0 {
 		info.CapHeight = v2.CapHeight
 	}
+	info.DefaultChar = v2.DefaultChar
+	info.BreakChar = v2.BreakChar
 
 	if v0.Version < 5 {
 		return info, nil
@@ -226,7 +242,7 @@ func Read(r io.Reader) (*Info, error) {
 		return nil, err
 	}
 	// an invalid range is read as though the table had none
-	size := OpticalSize{Lower: opt.Lower, Upper: opt.Upper}
+	size := OpticalSize(opt)
 	if size.Valid() {
 		info.OpticalSize = size
 	}
@@ -234,10 +250,45 @@ func Read(r io.Reader) (*Info, error) {
 	return info, nil
 }
 
+// readVendor converts the achVendID field to a vendor identifier.
+func readVendor(v [4]byte) string {
+	for _, c := range v {
+		if !isVendorChar(c) {
+			return ""
+		}
+	}
+	return strings.TrimRight(string(v[:]), " ")
+}
+
+func isVendorChar(c byte) bool {
+	return c >= 0x20 && c <= 0x7E
+}
+
 // Encode converts the info to an "OS/2" table.  The table has version 5 if the
 // optical size range is given and differs from [AllSizes], and version 4
 // otherwise.
-func (info *Info) Encode() []byte {
+//
+// Encode returns an error if the optical size range is given but invalid, if
+// the vendor identifier is longer than four characters or contains characters
+// other than printable ASCII, or if IsRegular is combined with IsBold or
+// IsItalic.
+func (info *Info) Encode() ([]byte, error) {
+	if info.IsRegular && (info.IsBold || info.IsItalic) {
+		return nil, errors.New("os2: IsRegular combined with IsBold or IsItalic")
+	}
+	if o := info.OpticalSize; o != (OpticalSize{}) && !o.Valid() {
+		return nil, fmt.Errorf("os2: invalid optical size range %d...%d",
+			o.Lower, o.Upper)
+	}
+	if len(info.Vendor) > 4 {
+		return nil, fmt.Errorf("os2: vendor identifier %q too long", info.Vendor)
+	}
+	for i := 0; i < len(info.Vendor); i++ {
+		if !isVendorChar(info.Vendor[i]) {
+			return nil, fmt.Errorf("os2: vendor identifier %q not printable ASCII", info.Vendor)
+		}
+	}
+
 	var permBits uint16
 	switch info.PermUse {
 	case PermRestricted:
@@ -255,15 +306,14 @@ func (info *Info) Encode() []byte {
 	}
 
 	var sel uint16
+	if info.IsItalic {
+		sel |= 0x0001
+	}
+	if info.IsBold {
+		sel |= 0x0020
+	}
 	if info.IsRegular {
 		sel |= 0x0040
-	} else {
-		if info.IsItalic {
-			sel |= 0x0001
-		}
-		if info.IsBold {
-			sel |= 0x0020
-		}
 	}
 	// if info.HasUnderline {
 	// 	sel |= 0x0002
@@ -280,9 +330,7 @@ func (info *Info) Encode() []byte {
 	sel |= 0x0080 // Use_Typo_Metrics: always use Typo{A,De}scender
 
 	vendor := [4]byte{' ', ' ', ' ', ' '}
-	if len(info.Vendor) == 4 {
-		copy(vendor[:], info.Vendor)
-	}
+	copy(vendor[:], info.Vendor)
 
 	// version 4 stores no optical size range, which means AllSizes
 	hasOpticalSize := info.OpticalSize != OpticalSize{} && info.OpticalSize != AllSizes
@@ -341,8 +389,10 @@ func (info *Info) Encode() []byte {
 	})
 
 	v2 := &v2Data{
-		XHeight:   info.XHeight,
-		CapHeight: info.CapHeight,
+		XHeight:     info.XHeight,
+		CapHeight:   info.CapHeight,
+		DefaultChar: info.DefaultChar,
+		BreakChar:   info.BreakChar,
 		// MaxContext:  0, // TODO(voss)
 	}
 	_ = binary.Write(buf, binary.BigEndian, v2)
@@ -354,7 +404,7 @@ func (info *Info) Encode() []byte {
 		})
 	}
 
-	return buf.Bytes()
+	return buf.Bytes(), nil
 }
 
 // UnicodeRange is a bitfield which describes which unicode

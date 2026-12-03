@@ -4,6 +4,7 @@
 package cff
 
 import (
+	"iter"
 	"slices"
 
 	"seehuhn.de/go/geom/matrix"
@@ -49,8 +50,8 @@ type GlyphOpCFF2 struct {
 	Args []Blend
 }
 
-// GlyphCFF2 is one glyph of a CFF2 font.  Glyphs have no names and no
-// charstring width; widths live in OutlinesCFF2.Widths (from hmtx).
+// GlyphCFF2 is one glyph of a CFF2 font.  Glyphs have no charstring width;
+// widths live in OutlinesCFF2.Widths (from hmtx).
 type GlyphCFF2 struct {
 	Cmds    []GlyphOpCFF2
 	HStem   []Blend // blended stem edges, absolute positions
@@ -97,6 +98,14 @@ type OutlinesCFF2 struct {
 	// Glyphs contains the glyph outlines of the font, indexed by glyph ID.
 	// All entries must be non-nil.
 	Glyphs []*GlyphCFF2
+
+	// Names, if non-nil, contains the glyph names.  The slice then has one
+	// entry per glyph; an empty string denotes a glyph with no name.  The
+	// other entries must be valid glyph names, as described at
+	// [seehuhn.de/go/sfnt/post.IsValidGlyphName], and only glyph 0 may be
+	// named ".notdef".  CFF2 itself stores no names; they are kept in the
+	// "post" table of the enclosing OpenType font.
+	Names []string
 
 	Widths       []float64      // advance widths in design units, from hmtx; may be nil
 	Private      []*PrivateCFF2 // one per Font DICT; len >= 1
@@ -245,8 +254,53 @@ func (f *FontCFF2) Clone() *FontCFF2 {
 func (o *OutlinesCFF2) Clone() *OutlinesCFF2 {
 	other := *o
 	other.Glyphs = slices.Clone(o.Glyphs)
+	other.Names = slices.Clone(o.Names)
 	other.Widths = slices.Clone(o.Widths)
 	other.Private = slices.Clone(o.Private)
 	other.FontMatrices = slices.Clone(o.FontMatrices)
 	return &other
+}
+
+// ClearRegionDeltas sets to zero all deltas of all values which belong to a
+// region r of VarStore with removed[r] true.  The slice removed has one entry
+// per region of VarStore.
+func (o *OutlinesCFF2) ClearRegionDeltas(removed []bool) {
+	if len(o.VarStore.Data) == 0 {
+		// no value has deltas, and the vsindex 0 selects no subtable
+		return
+	}
+	zero := func(vsindex int, blends iter.Seq[Blend]) {
+		indexes := o.VarStore.Data[vsindex].RegionIndexes
+		for b := range blends {
+			if b.Deltas == nil {
+				continue
+			}
+			for col, ri := range indexes {
+				if removed[ri] {
+					b.Deltas[col] = 0
+				}
+			}
+		}
+	}
+	for _, g := range o.Glyphs {
+		zero(g.VSIndex, func(yield func(Blend) bool) {
+			for _, s := range [][]Blend{g.HStem, g.VStem} {
+				for _, b := range s {
+					if !yield(b) {
+						return
+					}
+				}
+			}
+			for _, cmd := range g.Cmds {
+				for _, b := range cmd.Args {
+					if !yield(b) {
+						return
+					}
+				}
+			}
+		})
+	}
+	for _, p := range o.Private {
+		zero(p.VSIndex, privateBlendsCFF2(p))
+	}
 }

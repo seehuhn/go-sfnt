@@ -14,16 +14,22 @@ import (
 )
 
 // Instance collapses all blends at the given normalized coordinates and
-// returns static CID-keyed CFF outlines.  The result uses the Adobe-Identity-0
-// character collection with an identity GIDToCID map, so a composite embedder
-// can consume it natively as CIDFontType0C.
+// returns static CFF outlines.
+//
+// If o.Names holds a valid set of glyph names and the font has a single
+// Font DICT with an identity font matrix, the result is a name-keyed font
+// carrying the glyph names.  The names are valid if there is one per glyph,
+// the first is ".notdef", and they are non-empty and pairwise distinct.
+// Otherwise the result is CID-keyed, using the Adobe-Identity-0 character
+// collection with an identity GIDToCID map, so that a composite embedder can
+// consume it natively as CIDFontType0C.
 //
 // widths supplies per-glyph advance widths in design units; a nil slice falls
 // back to o.Widths.  Negative widths are clamped to zero, mirroring the CFF
 // read convention.
 //
 // The receiver is left unmodified.
-func (o *OutlinesCFF2) Instance(coords []variation.F2Dot14, widths []float64) (*Outlines, error) {
+func (o *OutlinesCFF2) Instance(coords []variation.F2Dot14, widths []float64) *Outlines {
 	// per-vsindex region-scalar vectors, computed lazily.  scalarsFor(vsi)
 	// returns one scalar per region column of IVD subtable vsi, aligned to the
 	// Blend.Deltas of every value that selects that subtable.
@@ -53,6 +59,7 @@ func (o *OutlinesCFF2) Instance(coords []variation.F2Dot14, widths []float64) (*
 	}
 
 	n := len(o.Glyphs)
+	nameKeyed := o.canBeNameKeyed()
 	glyphs := make([]*Glyph, n)
 	for gid := range o.Glyphs {
 		g := o.Glyphs[gid]
@@ -75,6 +82,9 @@ func (o *OutlinesCFF2) Instance(coords []variation.F2Dot14, widths []float64) (*
 			w = 0
 		}
 		ng.Width = w
+		if nameKeyed {
+			ng.Name = o.Names[gid]
+		}
 
 		glyphs[gid] = ng
 	}
@@ -82,6 +92,14 @@ func (o *OutlinesCFF2) Instance(coords []variation.F2Dot14, widths []float64) (*
 	private := make([]*type1.PrivateDict, len(o.Private))
 	for i, p := range o.Private {
 		private[i] = instancePrivateDict(p, scalarsFor(privateVSIndex(p)))
+	}
+
+	if nameKeyed {
+		return &Outlines{
+			Glyphs:   glyphs,
+			Private:  private,
+			FDSelect: func(glyph.ID) int { return 0 },
+		}
 	}
 
 	fdSelect := o.FDSelect
@@ -110,7 +128,30 @@ func (o *OutlinesCFF2) Instance(coords []variation.F2Dot14, widths []float64) (*
 		ROS:          &cid.SystemInfo{Registry: "Adobe", Ordering: "Identity", Supplement: 0},
 		GIDToCID:     gidToCID,
 		FontMatrices: fontMatrices,
-	}, nil
+	}
+}
+
+// canBeNameKeyed reports whether the glyph names allow the instance to be
+// represented as a name-keyed CFF font.
+func (o *OutlinesCFF2) canBeNameKeyed() bool {
+	n := len(o.Glyphs)
+	if o.Names == nil || len(o.Names) != n || n == 0 || o.Names[0] != ".notdef" {
+		return false
+	}
+	if len(o.Private) != 1 {
+		return false
+	}
+	if len(o.FontMatrices) > 0 && o.FontMatrices[0] != matrix.Identity {
+		return false
+	}
+	seen := make(map[string]bool, n)
+	for _, name := range o.Names {
+		if name == "" || seen[name] {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
 }
 
 // privateVSIndex returns the dict-level vsindex of p, or 0 when p is nil.

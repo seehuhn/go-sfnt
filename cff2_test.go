@@ -425,3 +425,115 @@ func TestConvertCFF2NotCFF2(t *testing.T) {
 		t.Error("expected an error for glyf outlines")
 	}
 }
+
+func writeReadCFF2(t *testing.T, f *sfnt.Font) *sfnt.Font {
+	t.Helper()
+	var buf bytes.Buffer
+	if _, err := f.Write(&buf); err != nil {
+		t.Fatal(err)
+	}
+	res, err := sfnt.Read(bytes.NewReader(buf.Bytes()), parser.NewBudget(int64(buf.Len())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func TestCFF2GlyphNames(t *testing.T) {
+	names := []string{".notdef", "A", "B"}
+
+	f0 := makeCFF2Font()
+	f0.AsCFF2().Names = names
+	for gid, want := range names {
+		if got := f0.GlyphName(glyph.ID(gid)); got != want {
+			t.Errorf("GlyphName(%d) = %q, want %q", gid, got, want)
+		}
+	}
+
+	f1 := writeReadCFF2(t, f0)
+	if diff := cmp.Diff(names, f1.AsCFF2().Names); diff != "" {
+		t.Errorf("names after round trip (-want +got):\n%s", diff)
+	}
+	f2 := writeReadCFF2(t, f1)
+	if diff := cmp.Diff(f1.AsCFF2().Names, f2.AsCFF2().Names); diff != "" {
+		t.Errorf("names not stable (-first +second):\n%s", diff)
+	}
+
+	// a wrong number of names is rejected on write
+	f0.AsCFF2().Names = names[:2]
+	if _, err := f0.Write(io.Discard); err == nil {
+		t.Error("short name list accepted")
+	}
+}
+
+func TestCFF2NoGlyphNames(t *testing.T) {
+	f1 := writeReadCFF2(t, makeCFF2Font())
+	if f1.AsCFF2().Names != nil {
+		t.Errorf("unexpected names %q", f1.AsCFF2().Names)
+	}
+	if got := f1.GlyphName(1); got != "" {
+		t.Errorf("GlyphName = %q, want empty", got)
+	}
+}
+
+func TestCFF2InstanceNames(t *testing.T) {
+	names := []string{".notdef", "A", "B"}
+
+	f := makeCFF2Font()
+	f.AsCFF2().Names = names
+	g, err := f.ConvertCFF2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := g.AsCFF()
+	if o == nil {
+		t.Fatal("result is not CFF")
+	}
+	if o.IsCIDKeyed() {
+		t.Error("result is CID-keyed")
+	}
+	for gid, want := range names {
+		if got := g.GlyphName(glyph.ID(gid)); got != want {
+			t.Errorf("GlyphName(%d) = %q, want %q", gid, got, want)
+		}
+	}
+	h := writeReadCFF2(t, g)
+	for gid, want := range names {
+		if got := h.GlyphName(glyph.ID(gid)); got != want {
+			t.Errorf("after round trip, GlyphName(%d) = %q, want %q", gid, got, want)
+		}
+	}
+
+	// unusable names give a CID-keyed font
+	bad := [][]string{
+		{"A", "A", "B"},
+		{".notdef", "A", "A"},
+		{".notdef", "", "B"},
+		{".notdef", "A"},
+	}
+	for _, names := range bad {
+		f := makeCFF2Font()
+		f.AsCFF2().Names = names
+		g, err := f.ConvertCFF2()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !g.AsCFF().IsCIDKeyed() {
+			t.Errorf("names %q: result is not CID-keyed", names)
+		}
+	}
+
+	// several Font DICTs give a CID-keyed font
+	f = makeCFF2Font()
+	o2 := f.AsCFF2()
+	o2.Names = names
+	o2.Private = append(o2.Private, &cff.PrivateCFF2{})
+	o2.FDSelect = func(gid glyph.ID) int { return min(int(gid), 1) }
+	g, err = f.ConvertCFF2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.AsCFF().IsCIDKeyed() {
+		t.Error("two Font DICTs: result is not CID-keyed")
+	}
+}

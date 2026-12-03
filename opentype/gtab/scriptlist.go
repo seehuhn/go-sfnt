@@ -36,6 +36,9 @@ import (
 // script of every tag must have an OpenType tag, and no two tags may name
 // the same OpenType script and language system.
 //
+// The OpenType script tag "math", which layout engines use to find the
+// script of the MATH table, is written for the language tag "und-Zmth".
+//
 // Tags which do not use these subtags are read back in the explicit form, so
 // a map using the tag "und-Latn" is read back with the tag "und-Latn-x-latn",
 // and the two maps compare unequal.

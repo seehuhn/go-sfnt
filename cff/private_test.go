@@ -276,10 +276,7 @@ func TestInstancePrivateDictSanitized(t *testing.T) {
 		FDSelect: func(glyph.ID) int { return 0 },
 	}
 
-	static, err := o.Instance(nil, o.Widths)
-	if err != nil {
-		t.Fatal(err)
-	}
+	static := o.Instance(nil, o.Widths)
 	p := static.Private[0]
 	if p.BlueScale < 0 || p.BlueScale > type1.MaxBlueScale {
 		t.Errorf("instanced BlueScale = %v, outside the range the reader accepts", p.BlueScale)

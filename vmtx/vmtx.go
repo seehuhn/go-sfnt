@@ -33,8 +33,8 @@ type Info struct {
 	CaretSlopeRun  int16
 
 	// CaretOffset is the shift of the highlighted slanted caret
-	// along the glyph's right-hand side.
-	CaretOffset int16
+	// along the glyph's right-hand side, in font design units.
+	CaretOffset funit.Int16
 
 	// Heights contains the advance height of each glyph.
 	Heights []funit.Uint16
@@ -69,7 +69,7 @@ func Decode(vheaData, vmtxData []byte) (*Info, error) {
 		LineGap:        vhea.LineGap,
 		CaretSlopeRise: vhea.CaretSlopeRise,
 		CaretSlopeRun:  vhea.CaretSlopeRun,
-		CaretOffset:    int16(vhea.CaretOffset),
+		CaretOffset:    vhea.CaretOffset,
 	}
 	if info.CaretSlopeRise == 0 && info.CaretSlopeRun == 0 {
 		info.CaretSlopeRun = 1
@@ -106,7 +106,7 @@ func (info *Info) Encode() (vheaData []byte, vmtxData []byte) {
 		LineGap:        info.LineGap,
 		CaretSlopeRise: rise,
 		CaretSlopeRun:  run,
-		CaretOffset:    funit.Int16(info.CaretOffset),
+		CaretOffset:    info.CaretOffset,
 	}
 
 	for _, h := range info.Heights {

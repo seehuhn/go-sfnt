@@ -181,6 +181,8 @@ func (lay *gpos1_1Layout) encode() []byte {
 // share one encoded format, so if any entry is non-nil, the nil entries are
 // encoded as zero records and read back as non-nil.
 type Gpos1_2 struct {
+	// Cov maps each covered glyph to its index in Adjust.  The indices are
+	// 0..n-1 as described at [coverage.Table].
 	Cov    coverage.Table
 	Adjust []*GposValueRecord // indexed by coverage index
 }
@@ -296,6 +298,8 @@ func (lay *gpos1_2Layout) encode() []byte {
 //
 // https://docs.microsoft.com/en-us/typography/opentype/spec/gpos#pair-adjustment-positioning-format-1-adjustments-for-glyph-pairs
 type Gpos2_1 struct {
+	// Adjust maps each glyph pair to its adjustment.  The entries must be
+	// non-nil; use &PairAdjust{} for a pair without adjustment.
 	Adjust map[glyph.Pair]*PairAdjust
 
 	// PositionSecond records whether the subtable has value records for
@@ -758,7 +762,8 @@ type Gpos2_2 struct {
 	Class1, Class2 classdef.Table
 
 	// Adjust holds the adjustments, indexed by class1 index, then class2
-	// index.  All rows must have the same length.
+	// index.  All rows must have the same length, and all cells must be
+	// non-nil; use &PairAdjust{} for a pair without adjustment.
 	Adjust [][]*PairAdjust
 
 	// PositionSecond records whether the subtable has value records for
@@ -1029,6 +1034,8 @@ func (lay *gpos2_2Layout) encode() []byte {
 //
 // https://docs.microsoft.com/en-us/typography/opentype/spec/gpos#cursive-attachment-positioning-format1-cursive-attachment
 type Gpos3_1 struct {
+	// Cov maps each covered glyph to its index in Records.  The indices are
+	// 0..n-1 as described at [coverage.Table].
 	Cov     coverage.Table
 	Records []EntryExitRecord // indexed by coverage index
 }

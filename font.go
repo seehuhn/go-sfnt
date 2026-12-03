@@ -26,6 +26,7 @@ import (
 	"seehuhn.de/go/sfnt/hvar"
 	"seehuhn.de/go/sfnt/internal/clamp"
 	"seehuhn.de/go/sfnt/mvar"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/opentype/gdef"
 	"seehuhn.de/go/sfnt/opentype/gtab"
 	"seehuhn.de/go/sfnt/opentype/mathtable"
@@ -110,9 +111,6 @@ type Outlines interface {
 
 // Font contains information about a TrueType or OpenType font.
 //
-// TODO(voss): clarify the relation between IsOblique, IsItalic, and
-// ItalicAngle != 0.
-//
 // [Font.Write] requires FontName, UnitsPerEm, Outlines with at least one
 // glyph, and a FontMatrix which is zero or follows the rules given for the
 // field; all other fields are optional, and zero values stand for absent
@@ -187,15 +185,53 @@ type Font struct {
 
 	IsRegular bool // glyphs are in the standard weight/style for the font
 	IsBold    bool // glyphs are emboldened
-	IsItalic  bool // font contains italic or oblique glyphs
-	IsOblique bool // font contains oblique glyphs
+	// IsItalic indicates that the font contains italic or oblique glyphs.
+	// Read sets it for every font which is marked italic or oblique, or
+	// which has a non-zero ItalicAngle.
+	IsItalic bool
+
+	// IsOblique indicates that the font is an oblique style, as opposed to a
+	// classic italic design, for processes which make this distinction.
+	// Oblique fonts normally also have IsItalic set; Read sets IsItalic for
+	// every oblique font.
+	IsOblique bool
 
 	// IsWWS indicates that the family and subfamily names follow the
 	// weight/width/slope model, so that they also serve as the WWS names.
 	IsWWS bool
 
-	IsSerif  bool // glyph shapes have serifs
-	IsScript bool // glyphs resemble cursive handwriting
+	// IsSerif and IsScript describe the glyph shapes: serifs, and cursive
+	// handwriting.  They determine the OS/2 family class only if FamilyClass
+	// is zero.
+	IsSerif  bool
+	IsScript bool
+
+	// FamilyClass is the OS/2 sFamilyClass value: the class in the high byte
+	// and the subclass in the low byte.  If it is zero, the value written
+	// is derived from IsSerif and IsScript.  Read sets IsSerif and IsScript
+	// from the class, so that for fonts read from a file all three agree.
+	FamilyClass int16
+
+	// Panose is the OS/2 PANOSE classification.
+	Panose [10]byte
+
+	// Vendor is the OS/2 vendor identifier: at most four printable ASCII
+	// characters, written padded with spaces.  Trailing spaces are removed
+	// on read, and an identifier containing other characters reads as empty.
+	Vendor string
+
+	// PermNoSubsetting indicates that the font must not be subsetted before
+	// embedding, and PermOnlyBitmap that only bitmaps in the font may be
+	// embedded.
+	PermNoSubsetting bool
+	PermOnlyBitmap   bool
+
+	// DefaultChar and BreakChar are the Unicode code points of the OS/2
+	// usDefaultChar and usBreakChar fields: the character used for
+	// characters missing from the font, and the word break character.
+	// The value 0 means that the font gives none.
+	DefaultChar uint16
+	BreakChar   uint16
 
 	// CodePageRange records which code pages the font declares coverage for,
 	// as reported by the OS/2 table.  These bits are an advisory hint set by
@@ -216,6 +252,21 @@ type Font struct {
 	ModificationTime time.Time
 	Description      string
 	SampleText       string
+
+	// ExtraNames (optional) holds the font-specific strings of the "name"
+	// table, keyed by name ID.  The keys lie in the range 256 to 32767.  The
+	// strings are the targets of name IDs stored elsewhere in the font, for
+	// example the UI labels of stylistic sets and character variants in the
+	// GSUB and GPOS feature parameters.  Strings which belong to the "fvar"
+	// and "STAT" tables are held in the Name fields of those tables and are
+	// not listed here, except where the font also refers to the same ID from
+	// a feature parameter.
+	//
+	// The values must be non-empty, and no key may be the NameID of an
+	// "fvar" or "STAT" entry whose Name is empty.  The keys keep their
+	// meaning when the font is written, while the names of the "fvar" and
+	// "STAT" tables may be given new IDs.
+	ExtraNames map[name.ID]string
 
 	Copyright  string
 	Trademark  string
@@ -246,10 +297,36 @@ type Font struct {
 	WinAscent  funit.Uint16
 	WinDescent funit.Uint16 // positive
 
-	CapHeight          funit.Int16
-	XHeight            funit.Int16
+	// CapHeight and XHeight are the heights stored in the OS/2 table, in
+	// font design units.  The value 0 means that the font gives none; see
+	// [Font.CapHeightOrMeasured] and [Font.XHeightOrMeasured].
+	CapHeight funit.Int16
+	XHeight   funit.Int16
+
 	UnderlinePosition  funit.Float64 // negative
 	UnderlineThickness funit.Float64
+
+	// StrikeoutSize and StrikeoutPosition give the thickness of the strikeout
+	// stroke and the position of its upper edge above the baseline, in font
+	// design units.  They are stored in the OS/2 table.
+	StrikeoutSize     funit.Int16
+	StrikeoutPosition funit.Int16
+
+	// Subscript and Superscript are the recommended size and offset of
+	// subscripts and superscripts, stored in the OS/2 table.
+	Subscript   ScriptMetrics
+	Superscript ScriptMetrics
+
+	// CaretSlopeRise and CaretSlopeRun give the slope of the text cursor
+	// for horizontal text, as stored in the hhea table.  A vertical caret has
+	// rise 1 and run 0.  For Write, the slope (0, 0) means that the slope is
+	// derived from ItalicAngle.  Read never gives the slope (0, 0).
+	CaretSlopeRise int16
+	CaretSlopeRun  int16
+
+	// CaretOffset is the amount, in font design units, by which a slanted
+	// highlight on a glyph is shifted to produce the best appearance.
+	CaretOffset funit.Int16
 
 	// FontMatrix maps glyph design units, as used by the outline
 	// data, to text space units.
@@ -277,7 +354,12 @@ type Font struct {
 	// give it explicitly.  Fonts read from a file never have the zero matrix.
 	FontMatrix matrix.Matrix
 
-	ItalicAngle float64 // degrees counterclockwise from vertical
+	// ItalicAngle is the angle of the italic or oblique slant, in degrees
+	// counterclockwise from vertical.  It is zero for upright fonts.  It is
+	// written to the post table, independently of IsItalic and IsOblique,
+	// and gives the caret slope where CaretSlopeRise and CaretSlopeRun are
+	// both zero.
+	ItalicAngle float64
 
 	// Outlines contains the glyph data of the font.
 	// This must be one of [*glyf.Outlines] or [*cff.Outlines].
@@ -311,6 +393,15 @@ type Font struct {
 	VariationsPostScriptName string
 }
 
+// ScriptMetrics is the recommended size and offset of subscript or
+// superscript glyphs, in font design units.
+type ScriptMetrics struct {
+	XSize   funit.Int16
+	YSize   funit.Int16
+	XOffset funit.Int16
+	YOffset funit.Int16
+}
+
 // VerticalMetrics describes the layout of a font in vertical writing mode,
 // as stored in the "vhea", "vmtx" and "VORG" tables.  All values are in font
 // design units (UnitsPerEm per em).
@@ -335,7 +426,7 @@ type VerticalMetrics struct {
 
 	// CaretOffset is the amount by which a slanted highlight on a glyph is
 	// shifted to produce the best appearance.
-	CaretOffset int16
+	CaretOffset funit.Int16
 
 	// Heights gives the advance height of each glyph, indexed by glyph ID.
 	// It must have one entry per glyph.
@@ -694,11 +785,37 @@ func (f *Font) glyphTop(gid glyph.ID) int {
 	}
 }
 
+// CapHeightOrMeasured returns the cap height of the font, in font design
+// units.  It is [Font.CapHeight] if that is non-zero.  Otherwise the height
+// is measured from the glyph of the first of the characters in
+// [type1.CapHeightChars] which the font maps to a non-blank glyph.  The
+// result is 0 if the font gives no cap height and no such glyph exists.
+func (f *Font) CapHeightOrMeasured() funit.Int16 {
+	if f.CapHeight != 0 {
+		return f.CapHeight
+	}
+	return f.measureHeight(type1.CapHeightChars)
+}
+
+// XHeightOrMeasured returns the x-height of the font, in font design units.
+// It is [Font.XHeight] if that is non-zero.  Otherwise the height is
+// measured from the glyph of the first of the characters in
+// [type1.XHeightChars] which the font maps to a non-blank glyph.  The result
+// is 0 if the font gives no x-height and no such glyph exists.
+func (f *Font) XHeightOrMeasured() funit.Int16 {
+	if f.XHeight != 0 {
+		return f.XHeight
+	}
+	return f.measureHeight(type1.XHeightChars)
+}
+
 // measureHeight returns the height of the first of the given characters the
-// font has a non-blank glyph for, in font design units.  It is used to derive
-// a cap height or x-height for fonts which report none; see
-// [type1.CapHeightChars].
-func (f *Font) measureHeight(subtable cmap.Subtable, chars string) funit.Int16 {
+// font has a non-blank glyph for, in font design units.
+func (f *Font) measureHeight(chars string) funit.Int16 {
+	subtable, _ := f.CMapTable.GetBest()
+	if subtable == nil {
+		return 0
+	}
 	for _, r := range chars {
 		gid := subtable.Lookup(r)
 		if gid == 0 || int(gid) >= f.NumGlyphs() {
@@ -718,7 +835,10 @@ func (f *Font) GlyphName(gid glyph.ID) string {
 	case *cff.Outlines:
 		return o.Glyphs[gid].Name
 	case *cff.OutlinesCFF2:
-		return "" // CFF2 glyphs carry no names
+		if o.Names == nil {
+			return ""
+		}
+		return o.Names[gid]
 	case *glyf.Outlines:
 		if o.Names == nil {
 			return ""

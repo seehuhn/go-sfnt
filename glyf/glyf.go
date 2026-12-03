@@ -31,7 +31,10 @@ type Outlines struct {
 	Widths []funit.Uint16
 
 	// Names, if non-nil, contains the glyph names.  The slice then has one
-	// entry per glyph; an empty string denotes a glyph with no name.
+	// entry per glyph; an empty string denotes a glyph with no name.  The
+	// other entries must be valid glyph names, as described at
+	// [seehuhn.de/go/sfnt/post.IsValidGlyphName], and only glyph 0 may be
+	// named ".notdef".
 	Names []string
 
 	// Tables contains the raw contents of the "cvt ", "fpgm", "prep", "gasp"

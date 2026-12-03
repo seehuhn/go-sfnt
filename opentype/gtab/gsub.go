@@ -131,6 +131,8 @@ func (lay *gsub1_1Layout) encode() []byte {
 //
 // https://docs.microsoft.com/en-us/typography/opentype/spec/gsub#12-single-substitution-format-2
 type Gsub1_2 struct {
+	// Cov maps each covered glyph to its index in SubstituteGlyphIDs.  The
+	// indices are 0..n-1 as described at [coverage.Table].
 	Cov                coverage.Table
 	SubstituteGlyphIDs []glyph.ID // indexed by coverage index
 }
@@ -220,6 +222,8 @@ func (lay *gsub1_2Layout) encode() []byte {
 //
 // https://docs.microsoft.com/en-us/typography/opentype/spec/gsub#21-multiple-substitution-format-1
 type Gsub2_1 struct {
+	// Cov maps each covered glyph to its index in Repl.  The indices are
+	// 0..n-1 as described at [coverage.Table].
 	Cov  coverage.Table
 	Repl [][]glyph.ID // indexed by coverage index
 }
@@ -387,6 +391,8 @@ func (l *Gsub2_1) layout() (subtableLayout, error) {
 //
 // https://docs.microsoft.com/en-us/typography/opentype/spec/gsub#31-alternate-substitution-format-1
 type Gsub3_1 struct {
+	// Cov maps each covered glyph to its index in Alternates.  The indices are
+	// 0..n-1 as described at [coverage.Table].
 	Cov        coverage.Table
 	Alternates [][]glyph.ID
 }
@@ -484,6 +490,8 @@ func (l *Gsub3_1) layout() (subtableLayout, error) {
 //
 // https://docs.microsoft.com/en-us/typography/opentype/spec/gsub#41-ligature-substitution-format-1
 type Gsub4_1 struct {
+	// Cov maps each covered glyph to its index in Repl.  The indices are
+	// 0..n-1 as described at [coverage.Table].
 	Cov  coverage.Table
 	Repl [][]Ligature // indexed by coverage index
 }
@@ -737,6 +745,8 @@ func (l *Gsub4_1) layout() (subtableLayout, error) {
 //
 // https://docs.microsoft.com/en-us/typography/opentype/spec/gsub#81-reverse-chaining-contextual-single-substitution-format-1-coverage-based-glyph-contexts
 type Gsub8_1 struct {
+	// Input maps each covered glyph to its index in SubstituteGlyphIDs.  The
+	// indices are 0..n-1 as described at [coverage.Table].
 	Input              coverage.Table
 	Backtrack          []coverage.Table
 	Lookahead          []coverage.Table

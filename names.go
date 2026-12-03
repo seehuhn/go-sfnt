@@ -14,6 +14,7 @@ import (
 	"seehuhn.de/go/sfnt/glyf"
 	"seehuhn.de/go/sfnt/glyph"
 	"seehuhn.de/go/sfnt/opentype/gtab"
+	"seehuhn.de/go/sfnt/post"
 )
 
 // EnsureGlyphNames makes sure that all glyphs in the font have a name.
@@ -29,7 +30,7 @@ func (f *Font) EnsureGlyphNames() {
 			f.SetGlyphName(glyph.ID(gid), glyphNames[gid])
 		}
 	case *cff.OutlinesCFF2:
-		// CFF2 glyphs carry no names; nothing to store
+		f.Names = glyphNames
 	case *glyf.Outlines:
 		f.Names = glyphNames
 	default:
@@ -38,9 +39,10 @@ func (f *Font) EnsureGlyphNames() {
 }
 
 // MakeGlyphNames returns a list of glyph names which can be used for the font.
-// If all names are present, the function returns the existing names.
-// Otherwise, the function tries to infer the missing glyph names from
-// the "cmap" and "gsub" tables.
+// The names are distinct, and each is a valid glyph name as described at
+// [post.IsValidGlyphName].  Existing names are kept where they meet these
+// conditions.  The remaining names are inferred from the "cmap" and "GSUB"
+// tables where possible.
 func (f *Font) MakeGlyphNames() []string {
 	glyphNames := make([]string, f.NumGlyphs())
 	switch f := f.Outlines.(type) {
@@ -49,7 +51,9 @@ func (f *Font) MakeGlyphNames() []string {
 			glyphNames[gid] = g.Name
 		}
 	case *cff.OutlinesCFF2:
-		// CFF2 glyphs carry no names; leave them empty for inference below
+		if len(f.Names) == len(f.Glyphs) {
+			copy(glyphNames, f.Names)
+		}
 	case *glyf.Outlines:
 		if len(f.Names) == len(f.Glyphs) {
 			copy(glyphNames, f.Names)
@@ -61,7 +65,7 @@ func (f *Font) MakeGlyphNames() []string {
 
 	used := make(map[string]bool)
 	for gid, name := range glyphNames {
-		if used[name] {
+		if used[name] || !post.IsValidGlyphName(name) {
 			glyphNames[gid] = ""
 		} else {
 			used[name] = true
@@ -100,7 +104,7 @@ func (f *Font) MakeGlyphNames() []string {
 			for _, subtable := range lookup.Subtables {
 				switch subtable := subtable.(type) {
 				case *gtab.Gsub1_1:
-					for origGid := range subtable.Cov {
+					for _, origGid := range subtable.Cov.Glyphs() {
 						newGid := origGid + subtable.Delta
 						if !inRange(origGid) || !inRange(newGid) {
 							continue
@@ -111,7 +115,8 @@ func (f *Font) MakeGlyphNames() []string {
 						glyphNames[newGid] = makeVariant(used, glyphNames[origGid])
 					}
 				case *gtab.Gsub1_2:
-					for origGid, idx := range subtable.Cov {
+					for _, origGid := range subtable.Cov.Glyphs() {
+						idx := subtable.Cov[origGid]
 						newGid := subtable.SubstituteGlyphIDs[idx]
 						if !inRange(origGid) || !inRange(newGid) {
 							continue
@@ -122,7 +127,8 @@ func (f *Font) MakeGlyphNames() []string {
 						glyphNames[newGid] = makeVariant(used, glyphNames[origGid])
 					}
 				case *gtab.Gsub3_1:
-					for origGid, idx := range subtable.Cov {
+					for _, origGid := range subtable.Cov.Glyphs() {
+						idx := subtable.Cov[origGid]
 						if !inRange(origGid) || glyphNames[origGid] == "" {
 							continue
 						}
@@ -137,7 +143,8 @@ func (f *Font) MakeGlyphNames() []string {
 					}
 				case *gtab.Gsub4_1:
 					var nn []string
-					for origGid, idx := range subtable.Cov {
+					for _, origGid := range subtable.Cov.Glyphs() {
+						idx := subtable.Cov[origGid]
 						if !inRange(origGid) {
 							continue
 						}
@@ -148,7 +155,7 @@ func (f *Font) MakeGlyphNames() []string {
 						nn = append(nn[:0], name)
 					replLoop:
 						for _, lig := range subtable.Repl[idx] {
-							if !inRange(lig.Out) {
+							if !inRange(lig.Out) || glyphNames[lig.Out] != "" {
 								continue
 							}
 							nn = nn[:1]
@@ -189,12 +196,17 @@ func (f *Font) MakeGlyphNames() []string {
 	return glyphNames
 }
 
+// makeVariant returns an unused glyph name derived from basename, and marks
+// it as used.  The result is empty if no valid name can be formed.
 func makeVariant(used map[string]bool, basename string) string {
 	try := 0
 	name := basename
 	for used[name] {
 		try++
 		name = fmt.Sprintf("%s.%d", basename, try)
+	}
+	if !post.IsValidGlyphName(name) {
+		return ""
 	}
 	used[name] = true
 	return name

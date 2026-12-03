@@ -6,7 +6,9 @@ package sfnt
 import (
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"seehuhn.de/go/geom/matrix"
+	"seehuhn.de/go/postscript/funit"
 	"seehuhn.de/go/sfnt/cff"
 	"seehuhn.de/go/sfnt/glyph"
 	"seehuhn.de/go/sfnt/hvar"
@@ -40,7 +42,7 @@ func TestApplyMVARNegativeHalfTie(t *testing.T) {
 	applyMVAR(out, mv, []variation.F2Dot14{0x2000})
 
 	if out.Ascent != 0 {
-		t.Errorf("Ascent = %d, want 0 (otRound(-0.5)=0); math.Round would give -1", out.Ascent)
+		t.Errorf("Ascent = %d, want 0", out.Ascent)
 	}
 }
 
@@ -155,5 +157,93 @@ func TestInstanceCFF2HVARHalfTie(t *testing.T) {
 	}
 	if got := out.Outlines.(*cff.Outlines).Glyphs[0].Width; got != 4008 {
 		t.Errorf("advance = %v, want 4008 (otRound(4007.5))", got)
+	}
+}
+
+// TestApplyMVARUnderlineRounding checks that the underline metrics are
+// rounded with otRound like the other metrics: -120 plus a delta of -0.5
+// is -120, not -121.
+func TestApplyMVARUnderlineRounding(t *testing.T) {
+	mv := &mvar.Table{
+		Store: &variation.ItemVariationStore{
+			Regions: []variation.Region{
+				{{Start: 0, Peak: 0x4000, End: 0x4000}},
+			},
+			Data: []*variation.ItemVariationData{
+				{
+					RegionIndexes: []uint16{0},
+					Deltas:        [][]int32{{-1}, {1}},
+				},
+			},
+		},
+		Records: []mvar.Record{
+			{Tag: "undo", OuterIndex: 0, InnerIndex: 0},
+			{Tag: "unds", OuterIndex: 0, InnerIndex: 1},
+		},
+	}
+	out := &Font{UnderlinePosition: -120, UnderlineThickness: 50}
+	if err := applyMVAR(out, mv, []variation.F2Dot14{0x2000}); err != nil {
+		t.Fatal(err)
+	}
+	if out.UnderlinePosition != -120 {
+		t.Errorf("UnderlinePosition = %v, want -120", out.UnderlinePosition)
+	}
+	if out.UnderlineThickness != 51 {
+		t.Errorf("UnderlineThickness = %v, want 51", out.UnderlineThickness)
+	}
+}
+
+// TestApplyMVARNewMetrics checks the MVAR tags for the strikeout,
+// subscript, superscript and caret values.
+func TestApplyMVARNewMetrics(t *testing.T) {
+	tags := []string{
+		"strs", "stro", "sbxs", "sbys", "sbxo", "sbyo", "spxs", "spys", "spxo", "spyo",
+		"hcrs", "hcrn", "hcof",
+	}
+	deltas := make([][]int32, len(tags))
+	records := make([]mvar.Record, len(tags))
+	for i, tag := range tags {
+		deltas[i] = []int32{int32(i + 1)}
+		records[i] = mvar.Record{Tag: tag, OuterIndex: 0, InnerIndex: uint16(i)}
+	}
+	mv := &mvar.Table{
+		Store: &variation.ItemVariationStore{
+			Regions: []variation.Region{{{Start: 0, Peak: 0x4000, End: 0x4000}}},
+			Data: []*variation.ItemVariationData{
+				{RegionIndexes: []uint16{0}, Deltas: deltas},
+			},
+		},
+		Records: records,
+	}
+	out := &Font{
+		StrikeoutSize: 100, StrikeoutPosition: 200,
+		Subscript:      ScriptMetrics{XSize: 10, YSize: 20, XOffset: 30, YOffset: 40},
+		Superscript:    ScriptMetrics{XSize: 50, YSize: 60, XOffset: 70, YOffset: 80},
+		CaretSlopeRise: 100, CaretSlopeRun: 29, CaretOffset: -5,
+	}
+	if err := applyMVAR(out, mv, []variation.F2Dot14{0x4000}); err != nil {
+		t.Fatal(err)
+	}
+	type metrics struct {
+		Strikeout              [2]funit.Int16
+		Subscript, Superscript ScriptMetrics
+		CaretSlope             [2]int16
+		CaretOffset            funit.Int16
+	}
+	get := func(f *Font) metrics {
+		return metrics{
+			[2]funit.Int16{f.StrikeoutSize, f.StrikeoutPosition},
+			f.Subscript, f.Superscript,
+			[2]int16{f.CaretSlopeRise, f.CaretSlopeRun}, f.CaretOffset,
+		}
+	}
+	want := metrics{
+		[2]funit.Int16{101, 202},
+		ScriptMetrics{XSize: 13, YSize: 24, XOffset: 35, YOffset: 46},
+		ScriptMetrics{XSize: 57, YSize: 68, XOffset: 79, YOffset: 90},
+		[2]int16{111, 41}, 8,
+	}
+	if diff := cmp.Diff(want, get(out)); diff != "" {
+		t.Errorf("wrong metrics (-want +got):\n%s", diff)
 	}
 }

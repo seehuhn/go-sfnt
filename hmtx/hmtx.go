@@ -67,8 +67,13 @@ type Info struct {
 	Descent funit.Int16 // negative
 	LineGap funit.Int16
 
-	CaretAngle  float64 // in radians, 0 for vertical
-	CaretOffset funit.Int16
+	// CaretSlopeRise and CaretSlopeRun give the slope of the text cursor.
+	// A vertical caret has rise 1 and run 0.  The slope (0, 0) means that
+	// the table gives no slope; Decode returns it as stored, and Encode
+	// writes it unchanged.
+	CaretSlopeRise int16
+	CaretSlopeRun  int16
+	CaretOffset    funit.Int16
 }
 
 // Decode extracts information from the "hhea" and "hmtx" tables.
@@ -84,13 +89,13 @@ func Decode(hheaData, hmtxData []byte) (*Info, error) {
 		return nil, fmt.Errorf("unsupported metric data format %d", hheaEnc.MetricDataFmt)
 	}
 
-	caretAngle := toAngle(hheaEnc.CaretSlopeRise, hheaEnc.CaretSlopeRun)
 	info := &Info{
-		Ascent:      hheaEnc.Ascent,
-		Descent:     hheaEnc.Descent,
-		LineGap:     hheaEnc.LineGap,
-		CaretAngle:  caretAngle,
-		CaretOffset: hheaEnc.CaretOffset,
+		Ascent:         hheaEnc.Ascent,
+		Descent:        hheaEnc.Descent,
+		LineGap:        hheaEnc.LineGap,
+		CaretSlopeRise: hheaEnc.CaretSlopeRise,
+		CaretSlopeRun:  hheaEnc.CaretSlopeRun,
+		CaretOffset:    hheaEnc.CaretOffset,
 	}
 
 	if hmtxData == nil {
@@ -109,16 +114,14 @@ func Decode(hheaData, hmtxData []byte) (*Info, error) {
 
 // Encode creates the "hhea" and "hmtx" tables.
 func (info *Info) Encode() (hheaData []byte, hmtxData []byte) {
-	rise, run := fromAngle(info.CaretAngle)
-
 	hhea := &lmetrics.Header{
 		Version: 0x00010000, // 1.0
 		Ascent:  info.Ascent,
 		Descent: info.Descent,
 		LineGap: info.LineGap,
 
-		CaretSlopeRise: rise,
-		CaretSlopeRun:  run,
+		CaretSlopeRise: info.CaretSlopeRise,
+		CaretSlopeRun:  info.CaretSlopeRun,
 		CaretOffset:    info.CaretOffset,
 	}
 
@@ -190,7 +193,11 @@ func (info *Info) Encode() (hheaData []byte, hmtxData []byte) {
 	return hhea.Bytes(), hmtxData
 }
 
-func toAngle(rise, run int16) float64 {
+// CaretAngle returns the angle, in radians counterclockwise from vertical,
+// of a caret with the given slope.  The angle is zero for a vertical caret
+// (rise 1, run 0) and negative for a caret leaning to the right.  Rise and
+// run must not both be zero.
+func CaretAngle(rise, run int16) float64 {
 	// slope = rise / run (rise = 1, run = 0 for vertical)
 	// angle = 0 for vertical, angle<0 for italic
 
@@ -209,7 +216,10 @@ func toAngle(rise, run int16) float64 {
 	return caretAngle
 }
 
-func fromAngle(caretAngle float64) (rise, run int16) {
+// CaretSlope returns the caret slope which best approximates the given angle,
+// in radians counterclockwise from vertical.  It is the inverse of
+// [CaretAngle].
+func CaretSlope(caretAngle float64) (rise, run int16) {
 	phi := caretAngle + math.Pi/2
 	s := math.Sin(phi)
 	c := math.Cos(phi)

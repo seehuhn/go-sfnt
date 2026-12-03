@@ -61,8 +61,14 @@ type Value struct {
 // Constants holds the fields of the MathConstants table, in the order and
 // with the names used in the specification.
 type Constants struct {
-	ScriptPercentScaleDown       int16
+	// ScriptPercentScaleDown is the percentage by which first-level
+	// subscripts and superscripts are scaled down, typically 70 to 80.
+	ScriptPercentScaleDown int16
+
+	// ScriptScriptPercentScaleDown is the percentage by which second-level
+	// subscripts and superscripts are scaled down, typically 50 to 60.
 	ScriptScriptPercentScaleDown int16
+
 	DelimitedSubFormulaMinHeight funit.Uint16
 	DisplayOperatorMinHeight     funit.Uint16
 
@@ -118,6 +124,9 @@ type Constants struct {
 	RadicalKernBeforeDegree                  Value
 	RadicalKernAfterDegree                   Value
 
+	// RadicalDegreeBottomRaisePercent is the percentage of the height of the
+	// radical sign by which the bottom of the degree is raised, typically
+	// around 60.
 	RadicalDegreeBottomRaisePercent int16
 }
 
@@ -218,7 +227,9 @@ type Construction struct {
 type Variant struct {
 	Glyph glyph.ID
 
-	// Advance is the size of the variant in the direction of growth.
+	// Advance is the full advance of the variant glyph in the direction of
+	// growth, in font design units: the advance width for horizontal growth
+	// and the height for vertical growth.
 	Advance funit.Uint16
 }
 
@@ -235,7 +246,10 @@ type Part struct {
 	Glyph glyph.ID
 
 	// StartConnector and EndConnector give the lengths of the connecting
-	// material at the two ends of the part.
+	// material at the two ends of the part, or zero for an end without a
+	// connector.  A non-zero length should be at least
+	// [Info.MinConnectorOverlap], so that the assembly can be built, and
+	// should not exceed FullAdvance.
 	StartConnector, EndConnector funit.Uint16
 
 	// FullAdvance is the full size of the part in the direction of growth.

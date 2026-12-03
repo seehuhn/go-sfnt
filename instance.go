@@ -20,6 +20,7 @@ import (
 	"seehuhn.de/go/sfnt/fvar"
 	"seehuhn.de/go/sfnt/glyf"
 	"seehuhn.de/go/sfnt/glyph"
+	"seehuhn.de/go/sfnt/hmtx"
 	"seehuhn.de/go/sfnt/internal/vardelta"
 	"seehuhn.de/go/sfnt/mvar"
 	"seehuhn.de/go/sfnt/opentype/gtab"
@@ -35,6 +36,12 @@ var ErrNotVariable = errors.New("sfnt: font is not variable")
 // font.  coords maps axis tags to user-scale values; axes omitted from coords
 // keep their default value, and an unknown tag causes an error.
 //
+// Each user-scale value is first clamped to the range of its axis, and the
+// normalised coordinates are rounded to F2Dot14 precision.  Values which the
+// font stores as integers are rounded by the OpenType rounding rule; the
+// outline coordinates and private dictionary values of CFF2 outlines are
+// blended without rounding.
+//
 // The receiver is left unmodified.  The returned font carries no variation
 // tables: the glyph outlines, advance widths, "cvt " values, font-wide
 // metrics and GPOS/GDEF/MATH device adjustments are all resolved to the
@@ -45,7 +52,10 @@ var ErrNotVariable = errors.New("sfnt: font is not variable")
 // The "wght", "ital" and "slnt" axes set the bold, italic and oblique flags:
 // the instance is bold at weight 700, italic at ital 1 or at a non-zero
 // slant, and oblique at a non-zero slant unless ital is 1.  A font without
-// one of these axes keeps the corresponding flags.
+// one of these axes keeps the corresponding flags.  The "slnt" axis also sets
+// [Font.ItalicAngle] to the slant of the instance.  The caret slope is that
+// of the variable font, adjusted by the MVAR deltas; an unset slope is first
+// derived from the italic angle of the instance.
 //
 // The family and style names, and the regular flag, are set as by
 // [Font.SetNames], with the typographic family of the variable font as the
@@ -120,6 +130,15 @@ func (f *Font) Instantiate(coords map[string]float64) (*Font, error) {
 	case *cff.OutlinesCFF2:
 		if err := instanceCFF2(f, &out, o, norm); err != nil {
 			return nil, err
+		}
+	}
+
+	// The "slnt" axis gives the slant in degrees counterclockwise from
+	// vertical, as ItalicAngle does.  This precedes step 7, which derives an
+	// unset caret slope from the italic angle.
+	for i, ax := range f.Fvar.Axes {
+		if ax.Tag == "slnt" {
+			out.ItalicAngle = math.Round(userValues[i]*65536) / 65536
 		}
 	}
 
@@ -391,11 +410,7 @@ func instanceCFF2(f *Font, out *Font, outlines *cff.OutlinesCFF2, norm []variati
 		}
 	}
 
-	static, err := outlines.Instance(norm, widths)
-	if err != nil {
-		return err
-	}
-	out.Outlines = static
+	out.Outlines = outlines.Instance(norm, widths)
 	return nil
 }
 
@@ -436,43 +451,75 @@ func applyMVAR(out *Font, mv *mvar.Table, norm []variation.F2Dot14) error {
 	if mv == nil {
 		return nil
 	}
-	var err error
-	int16Field := func(field *funit.Int16, tag string) {
-		if d, ok := mv.Delta(tag, norm); ok && err == nil {
-			*field, err = vardelta.Int16[funit.Int16](variation.OTRound(float64(*field) + d))
-		}
-	}
-	uint16Field := func(field *funit.Uint16, tag string) {
-		if d, ok := mv.Delta(tag, norm); ok && err == nil {
-			*field, err = vardelta.Uint16[funit.Uint16](variation.OTRound(float64(*field) + d))
-		}
-	}
-	floatField := func(field *funit.Float64, tag string) {
-		if d, ok := mv.Delta(tag, norm); ok {
-			*field = funit.Float64(float64(*field) + d)
-		}
-	}
-	// MVAR has no tags for the hhea metrics.  Fonts commonly keep them equal
-	// to the typographic metrics, and then the hhea metrics must follow the
-	// typographic ones, as fontTools does.
+	m := &mvarDeltas{mv: mv, norm: norm}
+	// MVAR has no tags for the hhea ascent, descent and line gap.  Where
+	// they equal the typographic metrics, they follow those, so that the two
+	// sets stay equal in every instance.
 	hheaSynced := out.HheaAscent == out.Ascent &&
 		out.HheaDescent == out.Descent &&
 		out.HheaLineGap == out.LineGap
-	int16Field(&out.Ascent, "hasc")
-	int16Field(&out.Descent, "hdsc")
-	int16Field(&out.LineGap, "hlgp")
+	addInt16(m, &out.Ascent, "hasc")
+	addInt16(m, &out.Descent, "hdsc")
+	addInt16(m, &out.LineGap, "hlgp")
 	if hheaSynced {
 		out.HheaAscent = out.Ascent
 		out.HheaDescent = out.Descent
 		out.HheaLineGap = out.LineGap
 	}
-	uint16Field(&out.WinAscent, "hcla")
-	uint16Field(&out.WinDescent, "hcld")
-	int16Field(&out.CapHeight, "cpht")
-	int16Field(&out.XHeight, "xhgt")
-	floatField(&out.UnderlinePosition, "undo")
-	floatField(&out.UnderlineThickness, "unds")
-	return err
+	addUint16(m, &out.WinAscent, "hcla")
+	addUint16(m, &out.WinDescent, "hcld")
+	addInt16(m, &out.CapHeight, "cpht")
+	addInt16(m, &out.XHeight, "xhgt")
+	addFloat(m, &out.UnderlinePosition, "undo")
+	addFloat(m, &out.UnderlineThickness, "unds")
+	addInt16(m, &out.StrikeoutSize, "strs")
+	addInt16(m, &out.StrikeoutPosition, "stro")
+	addInt16(m, &out.Subscript.XSize, "sbxs")
+	addInt16(m, &out.Subscript.YSize, "sbys")
+	addInt16(m, &out.Subscript.XOffset, "sbxo")
+	addInt16(m, &out.Subscript.YOffset, "sbyo")
+	addInt16(m, &out.Superscript.XSize, "spxs")
+	addInt16(m, &out.Superscript.YSize, "spys")
+	addInt16(m, &out.Superscript.XOffset, "spxo")
+	addInt16(m, &out.Superscript.YOffset, "spyo")
+	// a slope given as (0, 0) is derived from the italic angle on writing,
+	// and the deltas apply to the derived slope
+	if out.CaretSlopeRise == 0 && out.CaretSlopeRun == 0 {
+		out.CaretSlopeRise, out.CaretSlopeRun = hmtx.CaretSlope(out.ItalicAngle / 180 * math.Pi)
+	}
+	addInt16(m, &out.CaretSlopeRise, "hcrs")
+	addInt16(m, &out.CaretSlopeRun, "hcrn")
+	addInt16(m, &out.CaretOffset, "hcof")
+	return m.err
+}
+
+// mvarDeltas holds the state of [applyMVAR]: the table, the normalised
+// location, and the first error.
+type mvarDeltas struct {
+	mv   *mvar.Table
+	norm []variation.F2Dot14
+	err  error
+}
+
+// addInt16 adds the delta for tag to *field.
+func addInt16[T ~int16](m *mvarDeltas, field *T, tag string) {
+	if d, ok := m.mv.Delta(tag, m.norm); ok && m.err == nil {
+		*field, m.err = vardelta.Int16[T](variation.OTRound(float64(*field) + d))
+	}
+}
+
+// addUint16 adds the delta for tag to *field.
+func addUint16[T ~uint16](m *mvarDeltas, field *T, tag string) {
+	if d, ok := m.mv.Delta(tag, m.norm); ok && m.err == nil {
+		*field, m.err = vardelta.Uint16[T](variation.OTRound(float64(*field) + d))
+	}
+}
+
+// addFloat adds the delta for tag to *field.
+func addFloat(m *mvarDeltas, field *funit.Float64, tag string) {
+	if d, ok := m.mv.Delta(tag, m.norm); ok {
+		*field = funit.Float64(variation.OTRound(float64(*field) + d))
+	}
 }
 
 // widthClassTable maps the wdth axis percentage to an OS/2 usWidthClass value.

@@ -620,3 +620,48 @@ func mustEncodeCMapExt(tb testing.TB, s cmap.Subtable) []byte {
 	}
 	return data
 }
+
+// TestHeightsStoredAndMeasured checks that a cap height and x-height of 0 in
+// the OS/2 table are kept on reading, and that the measured values are
+// available separately.
+func TestHeightsStoredAndMeasured(t *testing.T) {
+	read := func(data []byte) *sfnt.Font {
+		t.Helper()
+		f, err := sfnt.Read(bytes.NewReader(data), parser.NewBudget(int64(len(data))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	f := read(goregular.TTF)
+	if f.CapHeight == 0 || f.XHeight == 0 {
+		t.Fatalf("test font has no heights: %d, %d", f.CapHeight, f.XHeight)
+	}
+	if f.CapHeightOrMeasured() != f.CapHeight || f.XHeightOrMeasured() != f.XHeight {
+		t.Error("stored heights not returned")
+	}
+
+	f.CapHeight, f.XHeight = 0, 0
+	buf := &bytes.Buffer{}
+	if _, err := f.Write(buf); err != nil {
+		t.Fatal(err)
+	}
+	f2 := read(buf.Bytes())
+	if f2.CapHeight != 0 || f2.XHeight != 0 {
+		t.Errorf("heights = %d, %d, want 0, 0", f2.CapHeight, f2.XHeight)
+	}
+	if f2.CapHeightOrMeasured() <= 0 || f2.XHeightOrMeasured() <= 0 {
+		t.Errorf("measured heights = %d, %d, want positive",
+			f2.CapHeightOrMeasured(), f2.XHeightOrMeasured())
+	}
+
+	buf2 := &bytes.Buffer{}
+	if _, err := f2.Write(buf2); err != nil {
+		t.Fatal(err)
+	}
+	f3 := read(buf2.Bytes())
+	if f3.CapHeight != 0 || f3.XHeight != 0 {
+		t.Errorf("second read: heights = %d, %d, want 0, 0", f3.CapHeight, f3.XHeight)
+	}
+}
