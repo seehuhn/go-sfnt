@@ -123,8 +123,6 @@ func canonicalizeVariationNames(fv *fvar.Table, st *stat.Table, ids *variationID
 
 var errNoFreeNameID = errors.New("sfnt: too many name table entries")
 
-var defaultNameKey = name.Key{PlatformID: 3, Language: "en-US"}
-
 // variationIDs tracks existing references separately from the default
 // variation strings, which live in fvar and STAT rather than Table.Extra.
 type variationIDs struct {

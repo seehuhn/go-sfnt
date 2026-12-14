@@ -618,6 +618,9 @@ func (f *Font) hasWWSNames() bool {
 
 // makeName modifies the private copy returned by assignVariationNameIDs.
 func (f *Font) makeName(names name.Info) ([]byte, error) {
+	for key, t := range names.All() {
+		clearGlobalNames(key, t)
+	}
 	en := names.Windows.GetOrCreate("en-US")
 	en.Version = "Version " + f.Version.String()
 	if en.FullName != "" {
@@ -631,9 +634,6 @@ func (f *Font) makeName(names name.Info) ([]byte, error) {
 		en.Identifier = en.FullName + "; " + f.Version.String() + "; " + day.Format("2006-01-02")
 	}
 	// The Windows and Macintosh PostScript names must agree.
-	for _, t := range names.All() {
-		t.PostScriptName, t.VariationsPostScriptName = "", ""
-	}
 	en.PostScriptName = nameID6(f)
 	en.VariationsPostScriptName = f.VariationsPostScriptName
 	if mac := names.Mac["en"]; mac != nil {

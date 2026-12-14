@@ -626,6 +626,24 @@ func TestNamesSpreadOverPlatforms(t *testing.T) {
 	}
 }
 
+func TestGlobalNamesAcrossLanguages(t *testing.T) {
+	data := editTables(t, debug.MakeVarFont(), func(tables map[string][]byte) {
+		tables["name"] = encodeNames(t, &name.Info{Windows: name.Tables{
+			"en-US": {Family: "Quire"},
+			"de-DE": {PostScriptName: "Quire-Roman"},
+			"fr-FR": {VariationsPostScriptName: "QuireVar", Version: "Version 2.500"},
+		}})
+	})
+	f := readBack(t, data)
+	if f.FontName != "Quire-Roman" || f.VariationsPostScriptName != "QuireVar" || f.Version != 0x28000 {
+		t.Errorf("got %q, %q, version %s", f.FontName, f.VariationsPostScriptName, f.Version)
+	}
+	want := name.Tables{"en-US": {Family: "Quire"}, "fr-FR": {Version: "Version 2.500"}}
+	if diff := cmp.Diff(want, f.Names.Windows); diff != "" {
+		t.Errorf("localized names (-want +got):\n%s", diff)
+	}
+}
+
 // Names from the other platform fill gaps only if they are in a language
 // close to the one wanted.
 func TestNamesFallbackLanguage(t *testing.T) {
