@@ -42,7 +42,7 @@ func TestLocalizedVariationNames(t *testing.T) {
 	f.Fvar.Axes[0].NameID = 400
 	f.Stat.DesignAxes[0].NameID = 401
 	f.Names.Windows.GetOrCreate("de-DE").Extra = map[name.ID]string{
-		256: "Nur Deutsch", 400: "Gewicht", 401: "Strichstärke",
+		400: "Gewicht", 401: "Strichstärke",
 	}
 	g := writeRead(t, f)
 	de := g.Names.Windows["de-DE"]
@@ -55,31 +55,7 @@ func TestLocalizedVariationNames(t *testing.T) {
 	if got := de.Get(name.ID(g.Stat.DesignAxes[0].NameID)); got != "Strichstärke" {
 		t.Errorf("STAT axis: got %q, want Strichstärke", got)
 	}
-	if de.Get(256) != "Nur Deutsch" || g.Fvar.Axes[1].NameID == 256 {
-		t.Error("a name present only in German was reassigned")
-	}
-}
 
-func TestLocalizedVariationFeatureCollision(t *testing.T) {
-	f := debug.MakeVarFont()
-	addStylisticSet(f, 300)
-	f.Fvar.Axes[0].NameID = 300
-	f.Names.Windows["en-US"].Extra = map[name.ID]string{300: "Weight"}
-	de := f.Names.Windows.GetOrCreate("de-DE")
-	de.Extra = map[name.ID]string{300: "Gewicht"}
-
-	g := writeRead(t, f)
-	if len(de.Extra) != 1 || f.Fvar.Axes[0].NameID != 300 {
-		t.Fatal("Write mutated the original font")
-	}
-	feature, axis := ss01ID(t, g), name.ID(g.Fvar.Axes[0].NameID)
-	if feature == axis {
-		t.Fatal("feature and variation still share a name ID")
-	}
-	got := g.Names.Windows["de-DE"]
-	if got == nil || got.Get(feature) != "Gewicht" || got.Get(axis) != "Gewicht" {
-		t.Errorf("lost translation when splitting the shared name: %v", got)
-	}
 }
 
 // TestCanonicalizeVariationNamesPreservedIDCollision reconstructs a

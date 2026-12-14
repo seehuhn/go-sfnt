@@ -117,13 +117,20 @@ func TestExtraNamesVariationCollision(t *testing.T) {
 func TestExtraNamesFeatureParamsReserved(t *testing.T) {
 	f := writeRead(t, debug.MakeVarFont())
 	axisName := f.Fvar.Axes[0].Name
-	addStylisticSet(f, 256)
-	f.Names.Windows.GetOrCreate("en-US").Extra = map[name.ID]string{256: axisName}
+	id := f.Fvar.Axes[0].NameID
+	addStylisticSet(f, id)
+	f.Names.Windows.GetOrCreate("en-US").Extra = map[name.ID]string{name.ID(id): axisName}
+	f.Names.Windows.GetOrCreate("de-DE").Extra = map[name.ID]string{name.ID(id): "Gewicht"}
 
 	f2 := writeRead(t, f)
 	f3 := writeRead(t, f2)
 	for i, g := range []*sfnt.Font{f2, f3} {
-		if got := g.Names.Windows["en-US"].Extra[ss01ID(t, g)]; got != axisName {
+		feature, axis := ss01ID(t, g), name.ID(g.Fvar.Axes[0].NameID)
+		de := g.Names.Windows["de-DE"]
+		if feature == axis || de == nil || de.Get(feature) != "Gewicht" || de.Get(axis) != "Gewicht" {
+			t.Errorf("read %d: expected separate German labels for feature %d and axis %d, got %v", i+2, feature, axis, de)
+		}
+		if got := g.Names.Windows["en-US"].Extra[feature]; got != axisName {
 			t.Errorf("read %d: label %q, want %q", i+2, got, axisName)
 		}
 		if g.Fvar.Axes[0].Name != axisName {

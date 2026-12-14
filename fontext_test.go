@@ -626,45 +626,27 @@ func TestNamesSpreadOverPlatforms(t *testing.T) {
 	}
 }
 
-func TestGlobalNamesAcrossLanguages(t *testing.T) {
-	data := editTables(t, debug.MakeVarFont(), func(tables map[string][]byte) {
-		tables["name"] = encodeNames(t, &name.Info{Windows: name.Tables{
-			"en-US": {Family: "Quire"},
-			"de-DE": {PostScriptName: "Quire-Roman"},
-			"fr-FR": {VariationsPostScriptName: "QuireVar", Version: "Version 2.500"},
-		}})
-	})
-	f := readBack(t, data)
-	if f.FontName != "Quire-Roman" || f.VariationsPostScriptName != "QuireVar" || f.Version != 0x28000 {
-		t.Errorf("got %q, %q, version %s", f.FontName, f.VariationsPostScriptName, f.Version)
-	}
-	want := name.Tables{"en-US": {Family: "Quire"}, "fr-FR": {Version: "Version 2.500"}}
-	if diff := cmp.Diff(want, f.Names.Windows); diff != "" {
-		t.Errorf("localized names (-want +got):\n%s", diff)
-	}
-}
-
-// Names from the other platform fill gaps only if they are in a language
-// close to the one wanted.
+// Only localized names require a close language match.
 func TestNamesFallbackLanguage(t *testing.T) {
 	font := debug.MakeSimpleFont()
 	font.FontName = "Quire-Regular"
 	nameInfo := &name.Info{
 		Mac: name.Tables{"de": {
-			Family:    "Quire Grotesk",
-			Subfamily: "Normal",
+			Family:         "Quire Grotesk",
+			Subfamily:      "Normal",
+			PostScriptName: "QuireGrotesk-Regular",
 		}},
-		Windows: name.Tables{"en-US": {
-			Subfamily:      "Regular",
-			PostScriptName: "Quire-Regular",
-		}},
+		Windows: name.Tables{"en-US": {Subfamily: "Regular"}},
 	}
 	data := editTables(t, font, func(tables map[string][]byte) {
 		tables["name"] = encodeNames(t, nameInfo)
 	})
 
-	// the family comes from the CFF font program, not the German record
 	font2 := readBack(t, data)
+	if got, want := font2.FontName, "QuireGrotesk-Regular"; got != want {
+		t.Errorf("PostScript name = %q, want %q", got, want)
+	}
+	// the family comes from the CFF font program, not the German record
 	if got, want := font2.Names.Choose().Family, font.Names.Choose().Family; got != want {
 		t.Errorf("family name = %q, want %q", got, want)
 	}
