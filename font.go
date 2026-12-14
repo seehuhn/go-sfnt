@@ -141,37 +141,15 @@ type Font struct {
 	// without a PostScript name entry in the "name" table.
 	FontName string
 
-	// FamilyName (optional) is the name of the family the font belongs to,
-	// for example "MyFont 72".
-	FamilyName string
-
-	// Subfamily (optional) is the style name of the font within its family,
-	// for example "Bold Italic".
-	Subfamily string
-
-	// FullName (optional) is the human-readable name of the font,
-	// for example "MyFont 72 Smallcaps Book".
-	FullName string
-
-	// TypographicFamily (optional) is the family name used to group fonts
-	// into families which are not limited to four styles, for example
-	// "MyFont".  The empty string means the font has no such name.
-	TypographicFamily string
-
-	// TypographicSubfamily (optional) is the style name within the
-	// typographic family, for example "Caption Bold".  The empty string means
-	// the font has no such name.
-	TypographicSubfamily string
-
-	// WWSFamily (optional) is the family name for a font family which
-	// differs only in weight, width and slope.  The empty string means the
-	// font has no such name.  If IsWWS is set, this must be empty.
-	WWSFamily string
-
-	// WWSSubfamily (optional) is the style name within the WWS family, for
-	// example "Bold Italic".  The empty string means the font has no such
-	// name.  If IsWWS is set, this must be empty.
-	WWSSubfamily string
+	// Names holds the localized strings of the "name" table, keyed by
+	// platform and BCP 47 language tag.  [name.Info.Choose] returns a
+	// merged copy; edit the platform tables to change the font.
+	//
+	// Write takes the PostScript names from FontName and
+	// VariationsPostScriptName and generates the Windows en-US version
+	// and identifier.  Default variation labels live in Fvar and Stat;
+	// translations use the corresponding IDs in [name.Table.Extra].
+	Names name.Info
 
 	Width  os2.Width
 	Weight os2.Weight
@@ -250,29 +228,8 @@ type Font struct {
 	Version          head.Version
 	CreationTime     time.Time
 	ModificationTime time.Time
-	Description      string
-	SampleText       string
 
-	// ExtraNames (optional) holds the font-specific strings of the "name"
-	// table, keyed by name ID.  The keys lie in the range 256 to 32767.  The
-	// strings are the targets of name IDs stored elsewhere in the font, for
-	// example the UI labels of stylistic sets and character variants in the
-	// GSUB and GPOS feature parameters.  Strings which belong to the "fvar"
-	// and "STAT" tables are held in the Name fields of those tables and are
-	// not listed here, except where the font also refers to the same ID from
-	// a feature parameter.
-	//
-	// The values must be non-empty, and no key may be the NameID of an
-	// "fvar" or "STAT" entry whose Name is empty.  The keys keep their
-	// meaning when the font is written, while the names of the "fvar" and
-	// "STAT" tables may be given new IDs.
-	ExtraNames map[name.ID]string
-
-	Copyright  string
-	Trademark  string
-	License    string
-	LicenseURL string
-	PermUse    os2.Permissions
+	PermUse os2.Permissions
 
 	// UnitsPerEm is the number of font design units per em square.  Values
 	// from [MinUnitsPerEm] to [MaxUnitsPerEm] can be written to a font file.
@@ -437,24 +394,26 @@ type VerticalMetrics struct {
 	OriginY []funit.Int16
 }
 
-// Clone makes a shallow copy of the font object.
+// Clone copies the names and makes a shallow copy of the remaining fields.
 func (f *Font) Clone() *Font {
 	f2 := *f
+	f2.Names = f.Names.Clone()
 	return &f2
 }
 
 // GetFontInfo returns an Adobe FontInfo structure for the given font.
 // The result is a newly allocated structure and is not shared with the font.
 func (f *Font) GetFontInfo() *type1.FontInfo {
+	names := f.Names.Choose()
 	fontInfo := &type1.FontInfo{
 		FontName:   f.FontName,
-		FullName:   f.FullName,
-		FamilyName: f.FamilyName,
+		FullName:   names.FullName,
+		FamilyName: names.Family,
 		Weight:     f.Weight.String(),
 		Version:    f.Version.String(),
 
-		Copyright: strings.ReplaceAll(f.Copyright, "©", "(c)"),
-		Notice:    f.Trademark,
+		Copyright: strings.ReplaceAll(names.Copyright, "©", "(c)"),
+		Notice:    names.Trademark,
 
 		ItalicAngle:  f.ItalicAngle,
 		IsFixedPitch: f.IsFixedPitch(),

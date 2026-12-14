@@ -68,10 +68,10 @@ func ss01ID(t *testing.T, f *sfnt.Font) name.ID {
 func TestExtraNamesRoundTrip(t *testing.T) {
 	f := debug.MakeSimpleFont()
 	addStylisticSet(f, 256)
-	f.ExtraNames = map[name.ID]string{256: "Alternate a", 300: "Unreferenced"}
+	f.Names.Windows.GetOrCreate("en-US").Extra = map[name.ID]string{256: "Alternate a", 300: "Unreferenced"}
 
 	f1 := writeRead(t, f)
-	if diff := cmp.Diff(f.ExtraNames, f1.ExtraNames); diff != "" {
+	if diff := cmp.Diff(f.Names.Windows["en-US"].Extra, f1.Names.Windows["en-US"].Extra); diff != "" {
 		t.Errorf("extra names differ (-want +got):\n%s", diff)
 	}
 	if id := ss01ID(t, f1); id != 256 {
@@ -79,7 +79,7 @@ func TestExtraNamesRoundTrip(t *testing.T) {
 	}
 
 	f2 := writeRead(t, f1)
-	if diff := cmp.Diff(f1.ExtraNames, f2.ExtraNames); diff != "" {
+	if diff := cmp.Diff(f1.Names.Windows["en-US"].Extra, f2.Names.Windows["en-US"].Extra); diff != "" {
 		t.Errorf("second read differs (-want +got):\n%s", diff)
 	}
 }
@@ -87,13 +87,13 @@ func TestExtraNamesRoundTrip(t *testing.T) {
 func TestExtraNamesVariationCollision(t *testing.T) {
 	f := debug.MakeVarFont()
 	addStylisticSet(f, 256)
-	f.ExtraNames = map[name.ID]string{256: "Alternate a"}
+	f.Names.Windows.GetOrCreate("en-US").Extra = map[name.ID]string{256: "Alternate a"}
 
 	f1 := writeRead(t, f)
 	f2 := writeRead(t, f1)
 	for i, g := range []*sfnt.Font{f1, f2} {
 		id := ss01ID(t, g)
-		if got := g.ExtraNames[id]; got != "Alternate a" {
+		if got := g.Names.Windows["en-US"].Extra[id]; got != "Alternate a" {
 			t.Errorf("read %d: name %d = %q", i+1, id, got)
 		}
 		if g.Fvar.Axes[0].Name != f.Fvar.Axes[0].Name {
@@ -103,7 +103,7 @@ func TestExtraNamesVariationCollision(t *testing.T) {
 			t.Errorf("read %d: axis shares name ID %d", i+1, id)
 		}
 	}
-	if diff := cmp.Diff(f1.ExtraNames, f2.ExtraNames); diff != "" {
+	if diff := cmp.Diff(f1.Names.Windows["en-US"].Extra, f2.Names.Windows["en-US"].Extra); diff != "" {
 		t.Errorf("extra names differ (-want +got):\n%s", diff)
 	}
 	if diff := cmp.Diff(f1.Fvar, f2.Fvar); diff != "" {
@@ -118,19 +118,19 @@ func TestExtraNamesFeatureParamsReserved(t *testing.T) {
 	f := writeRead(t, debug.MakeVarFont())
 	axisName := f.Fvar.Axes[0].Name
 	addStylisticSet(f, 256)
-	f.ExtraNames = map[name.ID]string{256: axisName}
+	f.Names.Windows.GetOrCreate("en-US").Extra = map[name.ID]string{256: axisName}
 
 	f2 := writeRead(t, f)
 	f3 := writeRead(t, f2)
 	for i, g := range []*sfnt.Font{f2, f3} {
-		if got := g.ExtraNames[ss01ID(t, g)]; got != axisName {
+		if got := g.Names.Windows["en-US"].Extra[ss01ID(t, g)]; got != axisName {
 			t.Errorf("read %d: label %q, want %q", i+2, got, axisName)
 		}
 		if g.Fvar.Axes[0].Name != axisName {
 			t.Errorf("read %d: axis name %q", i+2, g.Fvar.Axes[0].Name)
 		}
 	}
-	if diff := cmp.Diff(f2.ExtraNames, f3.ExtraNames); diff != "" {
+	if diff := cmp.Diff(f2.Names.Windows["en-US"].Extra, f3.Names.Windows["en-US"].Extra); diff != "" {
 		t.Errorf("extra names differ (-want +got):\n%s", diff)
 	}
 	if diff := cmp.Diff(f2.Fvar, f3.Fvar); diff != "" {
@@ -157,14 +157,14 @@ func addCharacterVariant(f *sfnt.Font, first, n uint16) {
 func TestExtraNamesCharacterVariantRange(t *testing.T) {
 	f := writeRead(t, debug.MakeVarFont())
 	addCharacterVariant(f, 256, 5)
-	f.ExtraNames = map[name.ID]string{256: "One", 257: "Two", 258: "Three"}
+	f.Names.Windows.GetOrCreate("en-US").Extra = map[name.ID]string{256: "One", 257: "Two", 258: "Three"}
 
 	f2 := writeRead(t, f)
-	if diff := cmp.Diff(f.ExtraNames, f2.ExtraNames); diff != "" {
+	if diff := cmp.Diff(f.Names.Windows["en-US"].Extra, f2.Names.Windows["en-US"].Extra); diff != "" {
 		t.Errorf("extra names differ (-want +got):\n%s", diff)
 	}
 	f3 := writeRead(t, f2)
-	if diff := cmp.Diff(f2.ExtraNames, f3.ExtraNames); diff != "" {
+	if diff := cmp.Diff(f2.Names.Windows["en-US"].Extra, f3.Names.Windows["en-US"].Extra); diff != "" {
 		t.Errorf("second read differs (-want +got):\n%s", diff)
 	}
 	if diff := cmp.Diff(f2.Fvar, f3.Fvar); diff != "" {
@@ -184,13 +184,13 @@ func TestWriteNoFreeNameIDs(t *testing.T) {
 
 // TestReadNoFreeNameIDs checks a file whose character variant feature
 // refers to the whole font-specific range of name IDs, so that the
-// variation names cannot be assigned IDs.  The read must succeed, ExtraNames
-// must hold none of the variation names, and a read-write-read cycle must be
-// stable.
+// variation names cannot be assigned IDs.  The read must succeed
+// without duplicating variation names in the default table, and a
+// read-write-read cycle must be stable.
 func TestReadNoFreeNameIDs(t *testing.T) {
 	f := writeRead(t, debug.MakeVarFont())
 	addCharacterVariant(f, 256, 5)
-	f.ExtraNames = map[name.ID]string{256: "One", 257: "Two", 258: "Three"}
+	f.Names.Windows.GetOrCreate("en-US").Extra = map[name.ID]string{256: "One", 257: "Two", 258: "Three"}
 	buf := &bytes.Buffer{}
 	if _, err := f.Write(buf); err != nil {
 		t.Fatal(err)
@@ -215,14 +215,14 @@ func TestReadNoFreeNameIDs(t *testing.T) {
 		variationNames[inst.Name] = true
 		variationNames[inst.PostScriptName] = true
 	}
-	for id, s := range f1.ExtraNames {
+	for id, s := range f1.Names.Windows["en-US"].Extra {
 		if variationNames[s] {
-			t.Errorf("ExtraNames[%d] = %q is a variation name", id, s)
+			t.Errorf("Extra[%d] = %q is a variation name", id, s)
 		}
 	}
 
 	f2 := writeRead(t, f1)
-	if diff := cmp.Diff(f1.ExtraNames, f2.ExtraNames); diff != "" {
+	if diff := cmp.Diff(f1.Names.Windows["en-US"].Extra, f2.Names.Windows["en-US"].Extra); diff != "" {
 		t.Errorf("extra names differ (-want +got):\n%s", diff)
 	}
 	if diff := cmp.Diff(f1.Fvar, f2.Fvar); diff != "" {
@@ -241,7 +241,7 @@ func TestExtraNamesInvalid(t *testing.T) {
 		{300: ""},
 	} {
 		f := debug.MakeSimpleFont()
-		f.ExtraNames = extra
+		f.Names.Windows.GetOrCreate("en-US").Extra = extra
 		if _, err := f.Write(io.Discard); err == nil {
 			t.Errorf("%v: write succeeded", extra)
 		}
@@ -250,7 +250,7 @@ func TestExtraNamesInvalid(t *testing.T) {
 	// an fvar entry without a name string keeps its ID
 	f := writeRead(t, debug.MakeVarFont())
 	f.Fvar.Axes[0].Name = ""
-	f.ExtraNames = map[name.ID]string{name.ID(f.Fvar.Axes[0].NameID): "x"}
+	f.Names.Windows.GetOrCreate("en-US").Extra = map[name.ID]string{name.ID(f.Fvar.Axes[0].NameID): "x"}
 	if _, err := f.Write(io.Discard); err == nil {
 		t.Error("write succeeded with an ID kept by fvar")
 	}

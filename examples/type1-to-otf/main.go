@@ -29,6 +29,7 @@ import (
 	"seehuhn.de/go/sfnt/cmap"
 	"seehuhn.de/go/sfnt/glyph"
 	"seehuhn.de/go/sfnt/head"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/opentype/coverage"
 	"seehuhn.de/go/sfnt/opentype/gtab"
 	"seehuhn.de/go/sfnt/os2"
@@ -229,10 +230,14 @@ func readType1(fname string, afm *afm.Metrics) (*sfnt.Font, error) {
 	}
 
 	otfInfo := sfnt.Font{
-		FontName:           t1Info.FontInfo.FontName,
-		FamilyName:         t1Info.FontInfo.FamilyName,
-		Subfamily:          subfamily,
-		FullName:           t1Info.FontInfo.FullName,
+		FontName: t1Info.FontInfo.FontName,
+		Names: name.English(name.Table{
+			Family:    t1Info.FontInfo.FamilyName,
+			Subfamily: subfamily,
+			FullName:  t1Info.FontInfo.FullName,
+			Copyright: t1Info.FontInfo.Copyright,
+			Trademark: t1Info.FontInfo.Notice,
+		}),
 		Width:              width,
 		Weight:             weight,
 		IsItalic:           isItalic,
@@ -244,8 +249,6 @@ func readType1(fname string, afm *afm.Metrics) (*sfnt.Font, error) {
 		Version:            version,
 		CreationTime:       fontDate,
 		ModificationTime:   fontDate,
-		Copyright:          t1Info.FontInfo.Copyright,
-		Trademark:          t1Info.FontInfo.Notice,
 		UnitsPerEm:         uint16(unitsPerEm),
 		FontMatrix:         t1Info.FontMatrix,
 		Ascent:             funit.Int16(math.Round(ascent)),

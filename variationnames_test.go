@@ -12,8 +12,75 @@ import (
 
 	"seehuhn.de/go/sfnt"
 	"seehuhn.de/go/sfnt/fvar"
+	"seehuhn.de/go/sfnt/internal/debug"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/parser"
 )
+
+func TestLocalizedInstance(t *testing.T) {
+	f := debug.MakeVarFont()
+	f.Fvar.Instances[0].NameID = 400
+	zh := f.Names.Windows.GetOrCreate("zh-CN")
+	zh.Family, zh.FullName = "示例", "示例 常规"
+	zh.Extra = map[name.ID]string{400: "粗窄体", 401: "其他"}
+	g, err := f.Instantiate(map[string]float64{"wght": 700, "wdth": 75})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := writeRead(t, g).Names.Windows["zh-CN"]
+	if got == nil || got.TypographicSubfamily != "粗窄体" || got.FullName != "示例 粗窄体" {
+		t.Fatalf("unexpected instance names: %v", got)
+	}
+	if diff := cmp.Diff(map[name.ID]string{401: "其他"}, got.Extra); diff != "" {
+		t.Errorf("instance extra names (-want +got):\n%s", diff)
+	}
+}
+
+// Both axes are called Weight in English, but their translations differ.
+func TestLocalizedVariationNames(t *testing.T) {
+	f := debug.MakeVarFont()
+	f.Fvar.Axes[0].NameID = 400
+	f.Stat.DesignAxes[0].NameID = 401
+	f.Names.Windows.GetOrCreate("de-DE").Extra = map[name.ID]string{
+		256: "Nur Deutsch", 400: "Gewicht", 401: "Strichstärke",
+	}
+	g := writeRead(t, f)
+	de := g.Names.Windows["de-DE"]
+	if de == nil {
+		t.Fatal("lost German names")
+	}
+	if got := de.Get(name.ID(g.Fvar.Axes[0].NameID)); got != "Gewicht" {
+		t.Errorf("fvar axis: got %q, want Gewicht", got)
+	}
+	if got := de.Get(name.ID(g.Stat.DesignAxes[0].NameID)); got != "Strichstärke" {
+		t.Errorf("STAT axis: got %q, want Strichstärke", got)
+	}
+	if de.Get(256) != "Nur Deutsch" || g.Fvar.Axes[1].NameID == 256 {
+		t.Error("a name present only in German was reassigned")
+	}
+}
+
+func TestLocalizedVariationFeatureCollision(t *testing.T) {
+	f := debug.MakeVarFont()
+	addStylisticSet(f, 300)
+	f.Fvar.Axes[0].NameID = 300
+	f.Names.Windows["en-US"].Extra = map[name.ID]string{300: "Weight"}
+	de := f.Names.Windows.GetOrCreate("de-DE")
+	de.Extra = map[name.ID]string{300: "Gewicht"}
+
+	g := writeRead(t, f)
+	if len(de.Extra) != 1 || f.Fvar.Axes[0].NameID != 300 {
+		t.Fatal("Write mutated the original font")
+	}
+	feature, axis := ss01ID(t, g), name.ID(g.Fvar.Axes[0].NameID)
+	if feature == axis {
+		t.Fatal("feature and variation still share a name ID")
+	}
+	got := g.Names.Windows["de-DE"]
+	if got == nil || got.Get(feature) != "Gewicht" || got.Get(axis) != "Gewicht" {
+		t.Errorf("lost translation when splitting the shared name: %v", got)
+	}
+}
 
 // TestCanonicalizeVariationNamesPreservedIDCollision reconstructs a
 // malformed font where the "fvar" axis at index 0 stores name ID 256 but

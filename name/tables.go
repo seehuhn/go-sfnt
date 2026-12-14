@@ -4,6 +4,7 @@
 package name
 
 import (
+	"iter"
 	"maps"
 	"slices"
 	"sort"
@@ -12,18 +13,105 @@ import (
 	"golang.org/x/text/language"
 )
 
-// Tables contains the information from a "name" table.
+// English returns a set of names with a single Windows en-US record.
+func English(t Table) Info {
+	return Info{Windows: Tables{"en-US": &t}}
+}
+
+// All visits the Windows, Unicode and Macintosh records, in that order.
+// Records are ordered by language tag within each platform.  A tag may
+// occur on several platforms.  The tables belong to info.
+func (info Info) All() iter.Seq2[string, *Table] {
+	return func(yield func(string, *Table) bool) {
+		for _, tables := range []Tables{info.Windows, info.Unicode, info.Mac} {
+			for _, tag := range slices.Sorted(maps.Keys(tables)) {
+				if t := tables[tag]; t != nil && !yield(tag, t) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// Prune removes language records with no remaining strings.
+func (info Info) Prune() {
+	for _, tt := range []Tables{info.Windows, info.Unicode, info.Mac} {
+		maps.DeleteFunc(tt, func(_ string, t *Table) bool {
+			return t == nil || t.IsEmpty()
+		})
+	}
+}
+
+// Clone returns an independent copy, including the font-specific names.
+func (info Info) Clone() Info {
+	clone := func(tt Tables) Tables {
+		out := maps.Clone(tt)
+		for tag, t := range tt {
+			if t != nil {
+				c := *t
+				c.Extra = maps.Clone(t.Extra)
+				out[tag] = &c
+			}
+		}
+		return out
+	}
+	return Info{Windows: clone(info.Windows), Unicode: clone(info.Unicode), Mac: clone(info.Mac)}
+}
+
+// Choose returns a copy of the names best matching prefs, defaulting to
+// American English.  Other platforms supply missing strings only for a
+// close language match.  If there are no names, Choose returns an empty table.
+func (info Info) Choose(prefs ...language.Tag) *Table {
+	if len(prefs) == 0 {
+		prefs = []language.Tag{language.AmericanEnglish}
+	}
+	var tags []language.Tag
+	var records []*Table
+	for _, tables := range []Tables{info.Windows, info.Unicode, info.Mac} {
+		for _, key := range tables.sortedKeys() {
+			tag, err := language.Parse(key)
+			if err == nil {
+				tags = append(tags, tag)
+				records = append(records, tables[key])
+			}
+		}
+	}
+	if len(tags) == 0 {
+		return &Table{}
+	}
+	_, i, _ := language.NewMatcher(tags).Match(prefs...)
+	result := Merged(records[i], nil)
+	for _, tables := range []Tables{info.Windows, info.Unicode, info.Mac} {
+		if t, conf := tables.Choose(tags[i]); t != records[i] && conf >= language.High {
+			result = Merged(result, t)
+		}
+	}
+	return result
+}
+
+// Tables maps BCP 47 language tags to the names for one platform.
 type Tables map[string]*Table
 
-// Choose select the table which best matches the given language preferences.
-func (tt Tables) Choose(prefs ...language.Tag) (*Table, language.Confidence) {
-	keys := slices.Collect(maps.Keys(tt))
-	if len(keys) == 0 {
-		return nil, language.No
+// GetOrCreate returns the editable table for tag, creating it if necessary.
+func (tt *Tables) GetOrCreate(tag string) *Table {
+	if *tt == nil {
+		*tt = make(Tables)
 	}
+	if (*tt)[tag] == nil {
+		(*tt)[tag] = &Table{}
+	}
+	return (*tt)[tag]
+}
+
+func (tt Tables) sortedKeys() []string {
+	var keys []string
 
 	pref := make(map[string]int)
 	for key, t := range tt {
+		if t == nil {
+			continue
+		}
+		keys = append(keys, key)
 		numFilled := 10 * len(t.keys())
 		if key == "en-US" {
 			numFilled += 55
@@ -44,9 +132,22 @@ func (tt Tables) Choose(prefs ...language.Tag) (*Table, language.Confidence) {
 		return keyI < keyJ
 	})
 
-	tags := make([]language.Tag, len(keys))
-	for i, key := range keys {
-		tags[i] = language.MustParse(key)
+	return keys
+}
+
+// Choose returns the best matching table in tt, or nil if none is available.
+// Unlike [Info.Choose], it returns the original table, not a copy.
+func (tt Tables) Choose(prefs ...language.Tag) (*Table, language.Confidence) {
+	var keys []string
+	var tags []language.Tag
+	for _, key := range tt.sortedKeys() {
+		if tag, err := language.Parse(key); err == nil {
+			keys = append(keys, key)
+			tags = append(tags, tag)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, language.No
 	}
 	matcher := language.NewMatcher(tags)
 

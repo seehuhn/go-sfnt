@@ -161,6 +161,7 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		}
 	}
 
+	names := name.Info{Windows: make(name.Tables), Mac: make(name.Tables), Unicode: make(name.Tables)}
 	var nameTable *name.Table
 	nameData, err := dir.ReadTableBytes(rr, "name")
 	if err != nil && !header.IsMissing(err) {
@@ -171,17 +172,24 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		if err != nil {
 			return nil, fmt.Errorf("name table: %w", err)
 		}
-		winTab, winConf := nameInfo.Windows.Choose(language.AmericanEnglish)
-		macTab, macConf := nameInfo.Mac.Choose(language.AmericanEnglish)
-		primary, fallback, fallbackConf := winTab, macTab, macConf
-		if (winConf < language.High && macConf > winConf) || winTab == nil {
-			primary, fallback, fallbackConf = macTab, winTab, winConf
+		names = *nameInfo
+		nameTable = names.Choose()
+		// An English record containing only font-wide fields must not
+		// hide the family name in another language.
+		if en := names.Windows["en-US"]; en != nil {
+			en.Identifier, en.Version = "", ""
 		}
-		if fallbackConf < language.Low {
-			// names in an unrelated language
-			fallback = nil
+		for _, t := range names.All() {
+			t.PostScriptName, t.VariationsPostScriptName = "", ""
 		}
-		nameTable = name.Merged(primary, fallback)
+		names.Prune()
+		if en := names.Windows["en-US"]; en == nil {
+			chosen := names.Choose()
+			chosen.PostScriptName = nameTable.PostScriptName
+			chosen.VariationsPostScriptName = nameTable.VariationsPostScriptName
+			chosen.Version = nameTable.Version
+			nameTable = chosen
+		}
 	}
 
 	var postInfo *post.Info
@@ -365,20 +373,20 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		CMapTable: cmapTable,
 	}
 
-	if nameTable != nil {
-		info.FamilyName = nameTable.Family
-		info.Subfamily = nameTable.Subfamily
-		info.FullName = nameTable.FullName
-		info.TypographicFamily = nameTable.TypographicFamily
-		info.TypographicSubfamily = nameTable.TypographicSubfamily
-		info.WWSFamily = nameTable.WWSFamily
-		info.WWSSubfamily = nameTable.WWSSubfamily
-	}
-	if info.FamilyName == "" && fontInfo != nil {
-		info.FamilyName = fontInfo.FamilyName
-	}
-	if info.FullName == "" && fontInfo != nil {
-		info.FullName = fontInfo.FullName
+	info.Names = names
+	if fontInfo != nil {
+
+		if (nameTable == nil || nameTable.Family == "") && fontInfo.FamilyName != "" {
+			info.Names.Windows.GetOrCreate("en-US").Family = fontInfo.FamilyName
+		}
+		if (nameTable == nil || nameTable.FullName == "") && fontInfo.FullName != "" {
+			info.Names.Windows.GetOrCreate("en-US").FullName = fontInfo.FullName
+		}
+		if nameTable == nil {
+			en := info.Names.Windows.GetOrCreate("en-US")
+			en.Copyright = fontInfo.Copyright
+			en.Trademark = fontInfo.Notice
+		}
 	}
 	// Entry 6 of the "name" table is the PostScript name of the font, so a
 	// well-formed entry wins.  A CFF font program names itself as well, and the
@@ -407,11 +415,6 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		info.Weight = os2.WeightFromString(fontInfo.Weight)
 	}
 
-	if nameTable != nil {
-		info.Description = nameTable.Description
-		info.SampleText = nameTable.SampleText
-	}
-
 	if ver, ok := getNameTableVersion(nameTable); ok {
 		info.Version = ver
 	} else if headInfo != nil {
@@ -424,15 +427,6 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		info.ModificationTime = headInfo.Modified
 	}
 
-	if nameTable != nil {
-		info.Copyright = nameTable.Copyright
-		info.Trademark = nameTable.Trademark
-		info.License = nameTable.License
-		info.LicenseURL = nameTable.LicenseURL
-	} else if fontInfo != nil {
-		info.Copyright = fontInfo.Copyright
-		info.Trademark = fontInfo.Notice
-	}
 	if os2Info != nil {
 		info.PermUse = os2Info.PermUse
 		info.OpticalSize = os2Info.OpticalSize
@@ -540,7 +534,7 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		info.IsOblique = os2Info.IsOblique
 		// WWS names show that the family and subfamily names do not
 		// follow the WWS model, whatever the flag claims
-		info.IsWWS = os2Info.IsWWS && info.WWSFamily == "" && info.WWSSubfamily == ""
+		info.IsWWS = os2Info.IsWWS && !info.hasWWSNames()
 	}
 
 	if os2Info != nil {
@@ -828,7 +822,8 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 	// canonicalize the NameID fields so they match what Write would assign;
 	// this keeps read-write-read round trips stable even when the file's
 	// stored IDs use a different numbering.
-	info.readNames(nameTable)
+	info.readNames()
+	info.Names.Prune()
 
 	return info, nil
 }

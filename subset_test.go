@@ -20,6 +20,7 @@ import (
 	"seehuhn.de/go/sfnt/glyph"
 	"seehuhn.de/go/sfnt/header"
 	"seehuhn.de/go/sfnt/hmtx"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/opentype/classdef"
 	"seehuhn.de/go/sfnt/opentype/coverage"
 	"seehuhn.de/go/sfnt/opentype/gdef"
@@ -56,7 +57,7 @@ func TestFDSelect(t *testing.T) {
 		o1.GIDToCID[i] = cid.CID(i)
 	}
 	i1 := &Font{
-		FamilyName: "Test",
+		Names:      name.English(name.Table{Family: "Test"}),
 		UnitsPerEm: 1000,
 		Outlines:   o1,
 	}
@@ -141,7 +142,7 @@ func TestCIDPerFDMatrixRoundTrip(t *testing.T) {
 
 	src := &Font{
 		FontName:   "Test",
-		FamilyName: "Test",
+		Names:      name.English(name.Table{Family: "Test"}),
 		UnitsPerEm: 1000,
 		FontMatrix: matrix.Identity,
 		Ascent:     800,
@@ -334,7 +335,7 @@ func TestIsFixedPitchCIDPerFDMatrix(t *testing.T) {
 	}
 	o.GIDToCID = []cid.CID{0, 1, 2, 3}
 	f := &Font{
-		FamilyName: "Test",
+		Names:      name.English(name.Table{Family: "Test"}),
 		UnitsPerEm: 1000,
 		FontMatrix: matrix.Identity,
 		Outlines:   o,

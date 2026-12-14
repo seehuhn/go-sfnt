@@ -32,6 +32,7 @@ import (
 	"seehuhn.de/go/sfnt/glyf"
 	"seehuhn.de/go/sfnt/glyph"
 	"seehuhn.de/go/sfnt/maxp"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/os2"
 )
 
@@ -46,24 +47,25 @@ func main() {
 	// Create the font structure
 	now := time.Now()
 	info := &sfnt.Font{
-		FontName:   "Pythagoras-Regular",
-		FamilyName: "Pythagoras",
-		Subfamily:  "Regular",
-		FullName:   "Pythagoras Regular",
-		Weight:     os2.WeightNormal,
-		Width:      os2.WidthNormal,
-		IsRegular:  true,
+		FontName: "Pythagoras-Regular",
+		Names: name.English(name.Table{
+			Family:     "Pythagoras",
+			Subfamily:  "Regular",
+			FullName:   "Pythagoras Regular",
+			Copyright:  "Copyright (C) 2025  Jochen Voss <voss@seehuhn.de>",
+			SampleText: "ABC",
+		}),
+		Weight:    os2.WeightNormal,
+		Width:     os2.WidthNormal,
+		IsRegular: true,
 
 		Version:          0x00010000, // version 1.0
 		CreationTime:     now,
 		ModificationTime: now,
 
-		Copyright: "Copyright (C) 2025  Jochen Voss <voss@seehuhn.de>",
-		PermUse:   os2.PermInstall,
+		PermUse: os2.PermInstall,
 
 		UnitsPerEm: unitsPerEm,
-
-		SampleText: "ABC",
 
 		Ascent:    unitsPerEm,
 		Descent:   0,

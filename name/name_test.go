@@ -118,6 +118,7 @@ func TestDecodeOverlapExceedsBudget(t *testing.T) {
 		platformID, encodingID, language uint16
 		fill                             []byte
 	}{
+		{"Unicode", 0, 4, 0, []byte{0x20, 0xAC}},
 		{"Macintosh", 1, 0, 0, []byte{0xAA}},
 		{"Windows", 3, 1, 0x0409, []byte{0x20, 0xAC}},
 	} {
@@ -162,6 +163,8 @@ func FuzzNames(f *testing.F) {
 		},
 	}
 	f.Add(mustEncode(f, info))
+	info.Unicode = Tables{"und": {Family: "字体"}, "zh-Hant-HK": {Family: "字體"}}
+	f.Add(mustEncode(f, info))
 
 	f.Fuzz(func(t *testing.T, in []byte) {
 		n1, err := decode(in)
@@ -190,12 +193,8 @@ func FuzzNames(f *testing.F) {
 	})
 }
 
-// A Macintosh record is written in MacRoman, which covers the Latin scripts
-// only, and [mac.Encode] substitutes for what it cannot represent rather than
-// failing.  Such a string is left out of the Macintosh record, since a reader
-// would otherwise take the substitutions for the name.  This also keeps the
-// Macintosh and Windows records of name ID 6 saying the same thing, which the
-// OpenType specification requires of them.
+// Substituting characters outside MacRoman would make the Macintosh and
+// Windows PostScript names disagree.
 func TestEncodeOmitsUnrepresentableMacRecords(t *testing.T) {
 	for _, tc := range []struct {
 		label  string

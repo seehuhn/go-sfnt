@@ -23,6 +23,7 @@ import (
 	"seehuhn.de/go/sfnt/glyph"
 	"seehuhn.de/go/sfnt/hvar"
 	"seehuhn.de/go/sfnt/internal/debug"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/os2"
 	"seehuhn.de/go/sfnt/parser"
 	"seehuhn.de/go/sfnt/variation"
@@ -50,7 +51,7 @@ func makeCFF2Font() *sfnt.Font {
 	}
 	return &sfnt.Font{
 		FontName:           "CFF2Test",
-		FamilyName:         "CFF2Test",
+		Names:              name.English(name.Table{Family: "CFF2Test"}),
 		Width:              os2.WidthNormal,
 		Weight:             os2.WeightNormal,
 		UnitsPerEm:         1000,
@@ -283,7 +284,7 @@ func makeVarCFF2FontNonUnitMatrix() *sfnt.Font {
 
 	font := &sfnt.Font{
 		FontName:   "CFF2VarNonUnit",
-		FamilyName: "CFF2VarNonUnit",
+		Names:      name.English(name.Table{Family: "CFF2VarNonUnit"}),
 		Width:      os2.WidthNormal,
 		Weight:     os2.WeightNormal,
 		UnitsPerEm: 1000,

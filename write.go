@@ -17,7 +17,6 @@ import (
 
 	"seehuhn.de/go/sfnt/cff"
 	"seehuhn.de/go/sfnt/cmap"
-	"seehuhn.de/go/sfnt/fvar"
 	"seehuhn.de/go/sfnt/glyf"
 	"seehuhn.de/go/sfnt/glyph"
 	"seehuhn.de/go/sfnt/head"
@@ -29,7 +28,6 @@ import (
 	"seehuhn.de/go/sfnt/opentype/gtab"
 	"seehuhn.de/go/sfnt/os2"
 	"seehuhn.de/go/sfnt/post"
-	"seehuhn.de/go/sfnt/stat"
 	"seehuhn.de/go/sfnt/vmtx"
 	"seehuhn.de/go/sfnt/vorg"
 )
@@ -79,7 +77,7 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 	if err := f.checkStyleFlags(); err != nil {
 		return 0, err
 	}
-	if f.IsWWS && (f.WWSFamily != "" || f.WWSSubfamily != "") {
+	if f.IsWWS && f.hasWWSNames() {
 		return 0, errors.New("sfnt: WWS names given for a font with the WWS flag")
 	}
 
@@ -91,7 +89,7 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 	if err := f.checkExtraNames(); err != nil {
 		return 0, err
 	}
-	fvarTable, statTable, nameExtra, err := f.assignVariationNameIDs()
+	fvarTable, statTable, names, err := f.assignVariationNameIDs()
 	if err != nil {
 		return 0, err
 	}
@@ -127,7 +125,7 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	nameData, err := f.makeName(nameExtra)
+	nameData, err := f.makeName(names)
 	if err != nil {
 		return 0, err
 	}
@@ -252,49 +250,6 @@ func (f *Font) Write(w io.Writer) (int64, error) {
 	}
 
 	return header.Write(w, scalerType, tableData)
-}
-
-// assignVariationNameIDs returns copies of the font's "fvar" and "STAT"
-// tables with deterministic "name" table IDs (>= 256) assigned to their name
-// strings, together with the strings to register in the "name" table, keyed
-// by ID; the font's ExtraNames are included.
-//
-// IDs used by ExtraNames or referred to by feature parameters are not
-// allocated, so that reading the font back assigns the same IDs.
-func (f *Font) assignVariationNameIDs() (*fvar.Table, *stat.Table, map[name.ID]string, error) {
-	fp := featureParamNameSet(f.Gsub, f.Gpos)
-	fv, st, extra, err := cloneVariationNames(f.Fvar, f.Stat, reservedNameIDs(f.ExtraNames, fp))
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if len(f.ExtraNames) > 0 {
-		if extra == nil {
-			extra = make(map[name.ID]string, len(f.ExtraNames))
-		}
-		maps.Copy(extra, f.ExtraNames)
-	}
-	return fv, st, extra, nil
-}
-
-// checkExtraNames verifies that the keys and values of ExtraNames can be
-// stored in the "name" table.
-func (f *Font) checkExtraNames() error {
-	if len(f.ExtraNames) == 0 {
-		return nil
-	}
-	preserved := preservedVariationNameIDs(f.Fvar, f.Stat)
-	for id, val := range f.ExtraNames {
-		if preserved[id] {
-			return fmt.Errorf("sfnt: extra name ID %d is used by a variation table", id)
-		}
-		if id < minExtraNameID || id > maxExtraNameID {
-			return fmt.Errorf("sfnt: extra name ID %d out of range", id)
-		}
-		if val == "" {
-			return fmt.Errorf("sfnt: empty string for extra name ID %d", id)
-		}
-	}
-	return nil
 }
 
 // WriteTrueTypePDF writes the binary form of a TrueType font to the given
@@ -652,56 +607,39 @@ func (f *Font) makeOS2() ([]byte, error) {
 	return os2Info.Encode()
 }
 
-// makeName builds the "name" table.  extra carries additional strings keyed by
-// their allocated name ID (>= 256), typically from assignVariationNameIDs.
-func (f *Font) makeName(extra map[name.ID]string) ([]byte, error) {
-	day := f.ModificationTime
-	if day.IsZero() {
-		day = f.CreationTime
+func (f *Font) hasWWSNames() bool {
+	for _, t := range f.Names.All() {
+		if t.WWSFamily != "" || t.WWSSubfamily != "" {
+			return true
+		}
 	}
-	if day.IsZero() {
-		day = time.Now()
-	}
-	dayString := day.Format("2006-01-02")
+	return false
+}
 
-	// the unique identifier names the font, so it is left out when the font
-	// carries no name to put in it
-	var identifier string
-	if unique := f.FullName; unique != "" {
-		identifier = unique + "; " + f.Version.String() + "; " + dayString
+// makeName modifies the private copy returned by assignVariationNameIDs.
+func (f *Font) makeName(names name.Info) ([]byte, error) {
+	en := names.Windows.GetOrCreate("en-US")
+	en.Version = "Version " + f.Version.String()
+	if en.FullName != "" {
+		day := f.ModificationTime
+		if day.IsZero() {
+			day = f.CreationTime
+		}
+		if day.IsZero() {
+			day = time.Now()
+		}
+		en.Identifier = en.FullName + "; " + f.Version.String() + "; " + day.Format("2006-01-02")
 	}
-
-	nameTable := &name.Table{
-		Family:               f.FamilyName,
-		Subfamily:            f.Subfamily,
-		TypographicFamily:    f.TypographicFamily,
-		TypographicSubfamily: f.TypographicSubfamily,
-		WWSFamily:            f.WWSFamily,
-		WWSSubfamily:         f.WWSSubfamily,
-		Description:          f.Description,
-		Copyright:            f.Copyright,
-		Trademark:            f.Trademark,
-		License:              f.License,
-		LicenseURL:           f.LicenseURL,
-		Identifier:           identifier,
-		FullName:             f.FullName,
-		Version:              "Version " + f.Version.String(),
-		PostScriptName:       nameID6(f),
-		SampleText:           f.SampleText,
-
-		VariationsPostScriptName: f.VariationsPostScriptName,
-		Extra:                    extra,
+	// The Windows and Macintosh PostScript names must agree.
+	for _, t := range names.All() {
+		t.PostScriptName, t.VariationsPostScriptName = "", ""
 	}
-	nameInfo := &name.Info{
-		Mac: name.Tables{
-			"en": nameTable,
-		},
-		Windows: name.Tables{
-			"en-US": nameTable,
-		},
+	en.PostScriptName = nameID6(f)
+	en.VariationsPostScriptName = f.VariationsPostScriptName
+	if mac := names.Mac["en"]; mac != nil {
+		mac.PostScriptName = en.PostScriptName
 	}
-
-	return nameInfo.Encode(1)
+	return names.Encode(1)
 }
 
 func (f *Font) makePost() ([]byte, error) {

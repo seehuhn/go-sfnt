@@ -9,6 +9,24 @@ import (
 	"golang.org/x/text/language"
 )
 
+func TestChooseAcrossPlatforms(t *testing.T) {
+	var info Info
+
+	info.Windows.GetOrCreate("en-US").Family = "Example"
+
+	info.Unicode.GetOrCreate("zh-Hans").Family = "示例"
+	info.Windows.GetOrCreate("zh-CN").Extra = map[ID]string{300: "字重"}
+
+	got := info.Choose(language.SimplifiedChinese, language.AmericanEnglish)
+	if got.Family != "示例" || got.Extra[300] != "字重" {
+		t.Fatalf("unexpected Chinese names: %v", got)
+	}
+	got.Extra[300] = "other"
+	if info.Windows["zh-CN"].Extra[300] != "字重" {
+		t.Error("Choose returned shared data")
+	}
+}
+
 func TestChoose(t *testing.T) {
 	tt := Tables{}
 	makeTable := func(lang string, numEntries int) {

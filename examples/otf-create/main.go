@@ -15,25 +15,28 @@ import (
 	"seehuhn.de/go/sfnt/cff"
 	"seehuhn.de/go/sfnt/cmap"
 	"seehuhn.de/go/sfnt/glyph"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/os2"
 )
 
 func main() {
 	now := time.Now()
 	info := &sfnt.Font{
-		FontName:   "Test-Regular",
-		FamilyName: "Test",
-		Subfamily:  "Regular",
-		FullName:   "Test Regular",
-		Weight:     os2.WeightNormal,
-		Width:      os2.WidthNormal,
+		FontName: "Test-Regular",
+		Names: name.English(name.Table{
+			Family:    "Test",
+			Subfamily: "Regular",
+			FullName:  "Test Regular",
+			Copyright: "Copyright (C) 2022  Jochen Voss <voss@seehuhn.de>",
+		}),
+		Weight: os2.WeightNormal,
+		Width:  os2.WidthNormal,
 
 		Version:          0x00010000, // version 1.001
 		CreationTime:     now,
 		ModificationTime: now,
 
-		Copyright: "Copyright (C) 2022  Jochen Voss <voss@seehuhn.de>",
-		PermUse:   os2.PermInstall,
+		PermUse: os2.PermInstall,
 
 		UnitsPerEm: 1000,
 

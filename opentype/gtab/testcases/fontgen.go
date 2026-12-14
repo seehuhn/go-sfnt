@@ -86,8 +86,9 @@ func (g *FontGen) GsubTestFont(idx int) (*sfnt.Font, error) {
 	name := fmt.Sprintf("Test%04d", idx+1)
 	info.SetNames(name, "Regular")
 	info.FontName = name
-	info.Description = fixLines(c.Desc)
-	info.SampleText = c.In
+	en := info.Names.Windows["en-US"]
+	en.Description = fixLines(c.Desc)
+	en.SampleText = c.In
 	info.Gdef = g.gdef
 	info.Gsub = gsub
 

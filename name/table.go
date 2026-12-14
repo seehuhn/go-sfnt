@@ -260,6 +260,16 @@ func (t *Table) set(nameID ID, val string) {
 	}
 }
 
+// IsEmpty reports whether the table contains no names.
+func (t *Table) IsEmpty() bool {
+	for id := ID(0); id <= maxID; id++ {
+		if t.get(id) != "" {
+			return false
+		}
+	}
+	return len(t.Extra) == 0
+}
+
 func (t *Table) keys() []ID {
 	var res []ID
 	for nameID := ID(0); nameID <= maxID; nameID++ {

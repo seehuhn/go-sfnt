@@ -202,15 +202,15 @@ func TestPostScriptNameSurvivesWriteRead(t *testing.T) {
 // a write-read cycle even where they disagree with the style flags.
 func TestStyleNamesSurviveWriteRead(t *testing.T) {
 	f := ttfFixture(t)
-	f.Subfamily = "Book"
-	f.FullName = "Go Regular Book"
+	f.Names.Windows.GetOrCreate("en-US").Subfamily = "Book"
+	f.Names.Windows.GetOrCreate("en-US").FullName = "Go Regular Book"
 
 	g := writeReadTTF(t, f)
 
-	if got := g.Subfamily; got != "Book" {
+	if got := g.Names.Choose().Subfamily; got != "Book" {
 		t.Errorf("subfamily = %q, want %q", got, "Book")
 	}
-	if got := g.FullName; got != "Go Regular Book" {
+	if got := g.Names.Choose().FullName; got != "Go Regular Book" {
 		t.Errorf("full name = %q, want %q", got, "Go Regular Book")
 	}
 }
@@ -219,15 +219,16 @@ func TestStyleNamesSurviveWriteRead(t *testing.T) {
 // "name" table entry for one.
 func TestStyleNamesOmitted(t *testing.T) {
 	f := ttfFixture(t)
-	f.Subfamily = ""
-	f.FullName = ""
+	for _, names := range f.Names.All() {
+		names.Subfamily, names.FullName = "", ""
+	}
 
 	g := writeReadTTF(t, f)
 
-	if got := g.Subfamily; got != "" {
+	if got := g.Names.Choose().Subfamily; got != "" {
 		t.Errorf("subfamily = %q, want %q", got, "")
 	}
-	if got := g.FullName; got != "" {
+	if got := g.Names.Choose().FullName; got != "" {
 		t.Errorf("full name = %q, want %q", got, "")
 	}
 }
@@ -238,16 +239,16 @@ func TestNamesAndOpticalSizeSurviveWriteRead(t *testing.T) {
 	// a caption face differs from Regular in more than weight, width and
 	// slope, so it has WWS names and the WWS flag is clear
 	caption := ttfFixture(t)
-	caption.TypographicFamily = "Go Text"
-	caption.TypographicSubfamily = "Caption Bold"
-	caption.WWSFamily = "Go Text Caption"
-	caption.WWSSubfamily = "Bold"
+	caption.Names.Windows.GetOrCreate("en-US").TypographicFamily = "Go Text"
+	caption.Names.Windows.GetOrCreate("en-US").TypographicSubfamily = "Caption Bold"
+	caption.Names.Windows.GetOrCreate("en-US").WWSFamily = "Go Text Caption"
+	caption.Names.Windows.GetOrCreate("en-US").WWSSubfamily = "Bold"
 	caption.OpticalSize = os2.OpticalSize{Lower: 120, Upper: 200}
 
 	// a bold face differs from Regular only in weight
 	bold := ttfFixture(t)
-	bold.TypographicFamily = "Go Text"
-	bold.TypographicSubfamily = "Bold"
+	bold.Names.Windows.GetOrCreate("en-US").TypographicFamily = "Go Text"
+	bold.Names.Windows.GetOrCreate("en-US").TypographicSubfamily = "Bold"
 	bold.IsWWS = true
 
 	// the zero value is a shorthand for os2.AllSizes
@@ -256,8 +257,10 @@ func TestNamesAndOpticalSizeSurviveWriteRead(t *testing.T) {
 
 	for _, f := range []*Font{caption, bold, plain} {
 		g := writeReadTTF(t, f)
-		want := []string{f.TypographicFamily, f.TypographicSubfamily, f.WWSFamily, f.WWSSubfamily}
-		got := []string{g.TypographicFamily, g.TypographicSubfamily, g.WWSFamily, g.WWSSubfamily}
+		fNames := f.Names.Choose()
+		want := []string{fNames.TypographicFamily, fNames.TypographicSubfamily, fNames.WWSFamily, fNames.WWSSubfamily}
+		gNames := g.Names.Choose()
+		got := []string{gNames.TypographicFamily, gNames.TypographicSubfamily, gNames.WWSFamily, gNames.WWSSubfamily}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("names changed (-want +got):\n%s", diff)
 		}
@@ -279,7 +282,7 @@ func TestWriteWWSNamesWithFlag(t *testing.T) {
 	for _, names := range [][2]string{{"Go Text Caption", ""}, {"", "Bold"}, {"Go Text Caption", "Bold"}} {
 		f := ttfFixture(t)
 		f.IsWWS = true
-		f.WWSFamily, f.WWSSubfamily = names[0], names[1]
+		f.Names.Windows.GetOrCreate("en-US").WWSFamily, f.Names.Windows.GetOrCreate("en-US").WWSSubfamily = names[0], names[1]
 		if _, err := f.Write(io.Discard); err == nil {
 			t.Errorf("WWS names %q accepted with the WWS flag", names)
 		}
@@ -334,7 +337,7 @@ func TestStaticStatSurvivesWriteRead(t *testing.T) {
 // copyright notice, which is not a style name.
 func TestStatNoElidedFallbackName(t *testing.T) {
 	f := ttfFixture(t)
-	f.Copyright = "Copyright notice"
+	f.Names.Windows.GetOrCreate("en-US").Copyright = "Copyright notice"
 	f.Stat = &stat.Table{
 		DesignAxes: []stat.DesignAxis{{Tag: "wght", Name: "Weight"}},
 		AxisValues: []stat.AxisValue{

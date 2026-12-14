@@ -340,7 +340,7 @@
       "name": "mid"
     }
   ],
-  "fonttools_version": "4.65.0",
+  "fonttools_version": "4.69.1",
   "source_font": "cff2.otf",
-  "source_sha256": "3a962608c38021fabc5122603c361c1753804ac614a33781e033087a5deb18ae"
+  "source_sha256": "ad756479c347d512a4b66ee1e83620c323098fc27a0343c69931d94f0ae03cfc"
 }
