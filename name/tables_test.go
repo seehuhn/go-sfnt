@@ -4,10 +4,26 @@
 package name
 
 import (
+	"maps"
 	"testing"
 
 	"golang.org/x/text/language"
 )
+
+func TestAll(t *testing.T) {
+	shared := &Table{Family: "Example"}
+	info := Info{
+		Unicode: Tables{"en-US": shared},
+		Mac:     Tables{"en": {Family: "Mac Example"}},
+		Windows: Tables{"en-US": shared},
+	}
+	got := maps.Collect(info.All())
+	for _, key := range []Key{{0, "en-US"}, {1, "en"}, {3, "en-US"}} {
+		if got[key] == nil || got[key] != info.Get(key) {
+			t.Errorf("missing or incorrect table for %v", key)
+		}
+	}
+}
 
 func TestChooseAcrossPlatforms(t *testing.T) {
 	var info Info

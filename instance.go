@@ -281,42 +281,37 @@ func setInstanceNames(out *Font, f *Font, inst *fvar.Instance, style string, all
 	// name into family and subfamily.  Keep the translation intact.
 	owned := variationNameIDs(f.Fvar, f.Stat)
 	fp := featureParamNameSet(out.Gsub, out.Gpos)
-	localize := func(src, dst name.Tables) {
-		for tag, t := range dst {
-			if t == en {
-				continue
+	for key, t := range out.Names.All() {
+		if key == defaultNameKey {
+			continue
+		}
+		orig := f.Names.Get(key)
+		t.TypographicFamily = orig.TypographicFamily
+		if t.TypographicFamily == "" {
+			t.TypographicFamily = orig.Family
+		}
+		if en.Family == family {
+			t.Family = t.TypographicFamily
+		}
+		if inst != nil {
+			t.TypographicSubfamily = orig.Extra[name.ID(inst.NameID)]
+			if en.Subfamily == style {
+				t.Subfamily = t.TypographicSubfamily
 			}
-			orig := src[tag]
-			t.TypographicFamily = orig.TypographicFamily
-			if t.TypographicFamily == "" {
-				t.TypographicFamily = orig.Family
-			}
-			if en.Family == family {
-				t.Family = t.TypographicFamily
-			}
-			if inst != nil {
-				t.TypographicSubfamily = orig.Extra[name.ID(inst.NameID)]
-				if en.Subfamily == style {
-					t.Subfamily = t.TypographicSubfamily
-				}
-				if t.TypographicFamily != "" && t.TypographicSubfamily != "" {
-					t.FullName = fullName(t.TypographicFamily, t.TypographicSubfamily)
-				}
-			}
-			if allWWS && orig.WWSFamily != "" {
-				t.WWSFamily, t.WWSSubfamily = orig.WWSFamily, t.TypographicSubfamily
-			}
-			maps.DeleteFunc(t.Extra, func(id name.ID, _ string) bool {
-				return owned[id] && !fp.Contains(id)
-			})
-			if len(t.Extra) == 0 {
-				t.Extra = nil
+			if t.TypographicFamily != "" && t.TypographicSubfamily != "" {
+				t.FullName = fullName(t.TypographicFamily, t.TypographicSubfamily)
 			}
 		}
+		if allWWS && orig.WWSFamily != "" {
+			t.WWSFamily, t.WWSSubfamily = orig.WWSFamily, t.TypographicSubfamily
+		}
+		maps.DeleteFunc(t.Extra, func(id name.ID, _ string) bool {
+			return owned[id] && !fp.Contains(id)
+		})
+		if len(t.Extra) == 0 {
+			t.Extra = nil
+		}
 	}
-	localize(f.Names.Windows, out.Names.Windows)
-	localize(f.Names.Mac, out.Names.Mac)
-	localize(f.Names.Unicode, out.Names.Unicode)
 	out.Names.Prune()
 }
 

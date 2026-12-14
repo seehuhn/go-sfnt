@@ -123,6 +123,8 @@ func canonicalizeVariationNames(fv *fvar.Table, st *stat.Table, ids *variationID
 
 var errNoFreeNameID = errors.New("sfnt: too many name table entries")
 
+var defaultNameKey = name.Key{PlatformID: 3, Language: "en-US"}
+
 // variationIDs tracks existing references separately from the default
 // variation strings, which live in fvar and STAT rather than Table.Extra.
 type variationIDs struct {
@@ -138,8 +140,8 @@ func (f *Font) variationIDs() *variationIDs {
 		localized: make(map[name.ID]bool),
 		copies:    make(map[name.ID][]name.ID),
 	}
-	for _, t := range f.Names.All() {
-		if t == f.Names.Windows["en-US"] {
+	for key, t := range f.Names.All() {
+		if key == defaultNameKey {
 			ids.extra = t.Extra
 			continue
 		}
@@ -155,8 +157,8 @@ func (ids *variationIDs) copyTranslations(names name.Info) {
 	if len(ids.copies) == 0 {
 		return
 	}
-	for _, t := range names.All() {
-		if t == names.Windows["en-US"] {
+	for key, t := range names.All() {
+		if key == defaultNameKey {
 			continue
 		}
 		for id, text := range t.Extra {
@@ -516,9 +518,9 @@ func (f *Font) assignVariationNameIDs() (*fvar.Table, *stat.Table, name.Info, er
 
 func (f *Font) checkExtraNames() error {
 	preserved := preservedVariationNameIDs(f.Fvar, f.Stat)
-	for _, t := range f.Names.All() {
+	for key, t := range f.Names.All() {
 		for id, val := range t.Extra {
-			if t == f.Names.Windows["en-US"] && preserved[id] {
+			if key == defaultNameKey && preserved[id] {
 				return fmt.Errorf("sfnt: extra name ID %d is used by a variation table", id)
 			}
 			if id < minExtraNameID || id > maxExtraNameID {

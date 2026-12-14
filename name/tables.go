@@ -18,14 +18,38 @@ func English(t Table) Info {
 	return Info{Windows: Tables{"en-US": &t}}
 }
 
+// Key identifies a language table in an [Info].
+type Key struct {
+	PlatformID uint16 // 0: Unicode, 1: Macintosh, 3: Windows
+	Language   string // BCP 47 language tag
+}
+
+func (info Info) tables(platformID uint16) Tables {
+	switch platformID {
+	case 0:
+		return info.Unicode
+	case 1:
+		return info.Mac
+	case 3:
+		return info.Windows
+	}
+	return nil
+}
+
+// Get returns the table for key, or nil if it is absent.
+func (info Info) Get(key Key) *Table {
+	return info.tables(key.PlatformID)[key.Language]
+}
+
 // All visits the Windows, Unicode and Macintosh records, in that order.
-// Records are ordered by language tag within each platform.  A tag may
-// occur on several platforms.  The tables belong to info.
-func (info Info) All() iter.Seq2[string, *Table] {
-	return func(yield func(string, *Table) bool) {
-		for _, tables := range []Tables{info.Windows, info.Unicode, info.Mac} {
+// Records are ordered by language tag within each platform.
+// The tables belong to info.
+func (info Info) All() iter.Seq2[Key, *Table] {
+	return func(yield func(Key, *Table) bool) {
+		for _, platformID := range []uint16{3, 0, 1} {
+			tables := info.tables(platformID)
 			for _, tag := range slices.Sorted(maps.Keys(tables)) {
-				if t := tables[tag]; t != nil && !yield(tag, t) {
+				if t := tables[tag]; t != nil && !yield(Key{platformID, tag}, t) {
 					return
 				}
 			}

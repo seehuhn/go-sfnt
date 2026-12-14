@@ -21,8 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names across languages, leaving unrelated metadata intact.
 
 ### Added
-- `name.Info.All` enumerates records across platforms.  `name.Decode`
-  and `name.Info.Encode` support Unicode records, Windows symbol and
+- `name.Info.All` and `name.Info.Get` enumerate and look up name tables
+  by platform ID and language tag.
+- `name.Decode` and `name.Info.Encode` support Unicode records, Windows symbol and
   full-repertoire encodings, format 1 language tags and the common
   subsets of four legacy Macintosh CJK encodings.
 
