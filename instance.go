@@ -293,8 +293,8 @@ func setInstanceNames(out *Font, f *Font, inst *fvar.Instance, style string, all
 		if en.Family == family {
 			t.Family = t.TypographicFamily
 		}
-		if inst != nil {
-			t.TypographicSubfamily = orig.Extra[name.ID(inst.NameID)]
+		if inst != nil && inst.NameID != 0 {
+			t.TypographicSubfamily = orig.Get(name.ID(inst.NameID))
 			if en.Subfamily == style {
 				t.Subfamily = t.TypographicSubfamily
 			}

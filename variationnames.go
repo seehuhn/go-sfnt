@@ -55,7 +55,7 @@ func canonicalizeVariationNames(fv *fvar.Table, st *stat.Table, ids *variationID
 		if ids.localized[id] {
 			// Keep translations at their original ID unless another use needs
 			// that ID, or two formerly shared names have diverged.
-			if !reserved(id) && (extra[id] == "" || extra[id] == s) {
+			if id >= minExtraNameID && !reserved(id) && (extra[id] == "" || extra[id] == s) {
 				extra[id] = s
 				return old
 			}
@@ -143,6 +143,14 @@ func (f *Font) variationIDs() *variationIDs {
 			ids.extra = t.Extra
 			continue
 		}
+		// The default instance and STAT fallback can refer to the
+		// standard subfamily names rather than font-specific names.
+		if t.Subfamily != "" {
+			ids.localized[2] = true
+		}
+		if t.TypographicSubfamily != "" {
+			ids.localized[17] = true
+		}
 		for id := range t.Extra {
 			ids.localized[id] = true
 		}
@@ -159,8 +167,15 @@ func (ids *variationIDs) copyTranslations(names name.Info) {
 		if key == defaultNameKey {
 			continue
 		}
-		for id, text := range t.Extra {
-			for _, dest := range ids.copies[id] {
+		for id, dests := range ids.copies {
+			text := t.Get(id)
+			if text == "" {
+				continue
+			}
+			if t.Extra == nil {
+				t.Extra = make(map[name.ID]string)
+			}
+			for _, dest := range dests {
 				t.Extra[dest] = text
 			}
 		}

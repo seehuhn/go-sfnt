@@ -708,7 +708,9 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 			for i := range info.Fvar.Instances {
 				inst := &info.Fvar.Instances[i]
 				inst.Name = nameTable.Get(name.ID(inst.NameID))
-				if inst.PostScriptNameID != 0xFFFF {
+				if inst.PostScriptNameID == 6 {
+					inst.PostScriptName = repairNameID6(global.fontName)
+				} else if inst.PostScriptNameID != 0xFFFF {
 					inst.PostScriptName = repairNameID6(nameTable.Get(name.ID(inst.PostScriptNameID)))
 				}
 			}

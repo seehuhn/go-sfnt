@@ -36,6 +36,28 @@ func TestLocalizedInstance(t *testing.T) {
 	}
 }
 
+func TestDefaultInstanceNames(t *testing.T) {
+	f := writeRead(t, debug.MakeVarFont())
+	f.Names.Windows["en-US"].TypographicSubfamily = "Regular"
+	f.Names.Windows["zh-CN"] = &name.Table{Subfamily: "常规", TypographicSubfamily: "标准"}
+	data := editTables(t, f, func(tables map[string][]byte) {
+		// The default instance and STAT fallback refer to standard names.
+		f.Fvar.Instances = []fvar.Instance{{Coordinates: []float64{400, 100}, NameID: 2, PostScriptNameID: 6}}
+		f.Stat.ElidedFallbackNameID = 17
+		tables["fvar"] = f.Fvar.Encode()
+		tables["STAT"] = f.Stat.Encode()
+	})
+	g := writeRead(t, readBack(t, data))
+	inst := g.Fvar.Instances[0]
+	if inst.PostScriptName != f.FontName {
+		t.Errorf("instance PostScript name = %q, want %q", inst.PostScriptName, f.FontName)
+	}
+	zh := g.Names.Windows["zh-CN"]
+	if zh == nil || zh.Get(name.ID(inst.NameID)) != "常规" || zh.Get(name.ID(g.Stat.ElidedFallbackNameID)) != "标准" {
+		t.Errorf("lost translated subfamily references: %v", zh)
+	}
+}
+
 // Both axes are called Weight in English, but their translations differ.
 func TestLocalizedVariationNames(t *testing.T) {
 	f := debug.MakeVarFont()
@@ -55,7 +77,6 @@ func TestLocalizedVariationNames(t *testing.T) {
 	if got := de.Get(name.ID(g.Stat.DesignAxes[0].NameID)); got != "Strichstärke" {
 		t.Errorf("STAT axis: got %q, want Strichstärke", got)
 	}
-
 }
 
 // TestCanonicalizeVariationNamesPreservedIDCollision reconstructs a
