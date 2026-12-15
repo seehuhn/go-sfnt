@@ -82,12 +82,19 @@ func (info Info) Clone() Info {
 	return Info{Windows: clone(info.Windows), Unicode: clone(info.Unicode), Mac: clone(info.Mac)}
 }
 
-// Choose returns a copy of the names best matching prefs, defaulting to
-// American English.  Other platforms supply missing strings only for a
-// close language match.  If there are no names, Choose returns an empty table.
+// Choose returns a copy of the names best matching prefs, or an empty
+// table if there are no names.
+//
+// With no preferences, Choose looks for American English on Windows,
+// Unicode and Macintosh, in that order.  The first close match wins;
+// otherwise the best match wins, with ties broken in platform order.
+// Other platforms may supply missing strings unless unrelated to English.
+//
+// With explicit preferences, Choose matches across all platforms and
+// fills gaps only from close matches to the selected language.
 func (info Info) Choose(prefs ...language.Tag) *Table {
 	if len(prefs) == 0 {
-		prefs = []language.Tag{language.AmericanEnglish}
+		return info.chooseDefault()
 	}
 	var tags []language.Tag
 	var records []*Table
@@ -107,6 +114,31 @@ func (info Info) Choose(prefs ...language.Tag) *Table {
 	result := Merged(records[i], nil)
 	for _, tables := range []Tables{info.Windows, info.Unicode, info.Mac} {
 		if t, conf := tables.Choose(tags[i]); t != records[i] && conf >= language.High {
+			result = Merged(result, t)
+		}
+	}
+	return result
+}
+
+func (info Info) chooseDefault() *Table {
+	var primary *Table
+	var best language.Confidence
+	var matches []*Table
+	for _, tables := range []Tables{info.Windows, info.Unicode, info.Mac} {
+		t, conf := tables.Choose(language.AmericanEnglish)
+		if primary == nil || best < language.High && conf > best {
+			primary, best = t, conf
+		}
+		if conf >= language.Low {
+			matches = append(matches, t)
+		}
+	}
+	if primary == nil {
+		return &Table{}
+	}
+	result := Merged(primary, nil)
+	for _, t := range matches {
+		if t != primary {
 			result = Merged(result, t)
 		}
 	}

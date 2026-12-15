@@ -12,7 +12,12 @@ import (
 func TestChooseAcrossPlatforms(t *testing.T) {
 	var info Info
 
-	info.Windows.GetOrCreate("en-US").Family = "Example"
+	info.Windows.GetOrCreate("en-GB").Family = "Colour"
+	info.Mac.GetOrCreate("en").Family = "Color"
+	info.Mac["en"].Subfamily = "Regular"
+	if got := info.Choose(); got.Family != "Colour" || got.Subfamily != "Regular" {
+		t.Errorf("unexpected default names: %v", got)
+	}
 
 	info.Unicode.GetOrCreate("zh-Hans").Family = "示例"
 	info.Windows.GetOrCreate("zh-CN").Extra = map[ID]string{300: "字重"}
