@@ -16,6 +16,7 @@ import (
 	"seehuhn.de/go/sfnt/cff"
 	"seehuhn.de/go/sfnt/cmap"
 	"seehuhn.de/go/sfnt/glyph"
+	"seehuhn.de/go/sfnt/name"
 )
 
 // rectClose reports whether two rectangles agree to within tol.
@@ -125,7 +126,7 @@ func cffFixture() *Font {
 	glyphs[0].Name = ".notdef"
 	return &Font{
 		FontName:   "Fixture",
-		FamilyName: "Fixture",
+		Names:      name.English(name.Table{Family: "Fixture"}),
 		UnitsPerEm: 1000,
 		Ascent:     800,
 		Descent:    -200,

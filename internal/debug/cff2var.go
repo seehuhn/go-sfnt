@@ -11,6 +11,7 @@ import (
 	"seehuhn.de/go/sfnt/fvar"
 	"seehuhn.de/go/sfnt/glyph"
 	"seehuhn.de/go/sfnt/hvar"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/os2"
 	"seehuhn.de/go/sfnt/variation"
 )
@@ -166,8 +167,7 @@ func MakeVarCFF2Font() *sfnt.Font {
 
 	font := &sfnt.Font{
 		FontName:           "CFF2Var-Regular",
-		FamilyName:         "CFF2Var",
-		FullName:           "CFF2Var Regular",
+		Names:              name.English(name.Table{Family: "CFF2Var", FullName: "CFF2Var Regular"}),
 		CreationTime:       fixtureDate,
 		ModificationTime:   fixtureDate,
 		Width:              os2.WidthNormal,

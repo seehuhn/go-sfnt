@@ -6,6 +6,8 @@ package sfnt
 import (
 	"cmp"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 
 	"seehuhn.de/go/sfnt/fvar"
@@ -17,44 +19,64 @@ import (
 // canonicalizeVariationNames assigns deterministic "name" table IDs (>= 256)
 // to the fvar/STAT name strings in fv and st, in the order: fvar axes, fvar
 // instances (name, then PostScript name), STAT design axes, STAT axis
-// values, then the STAT elided fallback name.  Identical strings share one
-// ID.  An entry whose resolved Name is empty keeps its existing numeric ID
-// untouched, and the allocator skips over all such preserved IDs so it never
-// hands out one of them to a different entry.
+// values, then the STAT elided fallback name.  Identical strings share
+// an ID only if this cannot conflate different translations.  Entries
+// with no resolved name retain their IDs, which remain reserved.
 //
 // fv and st are modified in place; either may be nil.  Read and Write share
 // this function, through [cloneVariationNames], so that a font's stored
 // NameIDs always end up identical to the ones Write would assign, keeping
 // read-write-read round trips stable.
 //
-// IDs for which reserved returns true are never allocated.  If the
+// New IDs avoid all extra names and feature parameter references.  If the
 // font-specific range 256 to 32767 has too few free IDs left, an error is
 // returned and the contents of fv and st are unspecified.
 //
 // The return value carries the allocated strings keyed by ID, for
 // registration in the "name" table; it is nil when no strings were
 // allocated.
-func canonicalizeVariationNames(fv *fvar.Table, st *stat.Table, reserved func(name.ID) bool) (map[name.ID]string, error) {
+func canonicalizeVariationNames(fv *fvar.Table, st *stat.Table, ids *variationIDs) (map[name.ID]string, error) {
 	preserved := preservedVariationNameIDs(fv, st)
+	reserved := func(id name.ID) bool {
+		return preserved[id] || ids.extra[id] != "" || ids.fp.Contains(id)
+	}
 
 	extra := make(map[name.ID]string)
 	next := minExtraNameID
-	seen := make(map[string]name.ID)
+	type key struct {
+		source name.ID // zero for names without translations
+		text   string
+	}
+	seen := make(map[key]name.ID)
 	full := false
-	alloc := func(s string) uint16 {
-		if id, ok := seen[s]; ok {
+	alloc := func(old uint16, s string) uint16 {
+		k := key{text: s}
+		id := name.ID(old)
+		if ids.localized[id] {
+			// Keep translations at their original ID unless another use needs
+			// that ID, or two formerly shared names have diverged.
+			if id >= minExtraNameID && !reserved(id) && (extra[id] == "" || extra[id] == s) {
+				extra[id] = s
+				return old
+			}
+			k.source = id
+		}
+		if id, ok := seen[k]; ok {
 			return uint16(id)
 		}
-		for next <= maxExtraNameID && (preserved[next] || reserved(next)) {
+		for next <= maxExtraNameID && (ids.localized[next] || reserved(next)) {
 			next++
 		}
 		if next > maxExtraNameID {
 			full = true
 			return 0
 		}
-		id := next
+		id = next
 		next++
-		seen[s] = id
+		seen[k] = id
+		if k.source != 0 {
+			ids.copies[k.source] = append(ids.copies[k.source], id)
+		}
 		extra[id] = s
 		return uint16(id)
 	}
@@ -62,16 +84,16 @@ func canonicalizeVariationNames(fv *fvar.Table, st *stat.Table, reserved func(na
 	if fv != nil {
 		for i := range fv.Axes {
 			if fv.Axes[i].Name != "" {
-				fv.Axes[i].NameID = alloc(fv.Axes[i].Name)
+				fv.Axes[i].NameID = alloc(fv.Axes[i].NameID, fv.Axes[i].Name)
 			}
 		}
 		for i := range fv.Instances {
 			inst := &fv.Instances[i]
 			if inst.Name != "" {
-				inst.NameID = alloc(inst.Name)
+				inst.NameID = alloc(inst.NameID, inst.Name)
 			}
 			if inst.PostScriptName != "" {
-				inst.PostScriptNameID = alloc(inst.PostScriptName)
+				inst.PostScriptNameID = alloc(inst.PostScriptNameID, inst.PostScriptName)
 			}
 		}
 	}
@@ -79,14 +101,14 @@ func canonicalizeVariationNames(fv *fvar.Table, st *stat.Table, reserved func(na
 	if st != nil {
 		for i := range st.DesignAxes {
 			if st.DesignAxes[i].Name != "" {
-				st.DesignAxes[i].NameID = alloc(st.DesignAxes[i].Name)
+				st.DesignAxes[i].NameID = alloc(st.DesignAxes[i].NameID, st.DesignAxes[i].Name)
 			}
 		}
 		for i, av := range st.AxisValues {
 			st.AxisValues[i] = assignAxisValueName(av, alloc)
 		}
 		if st.ElidedFallbackName != "" {
-			st.ElidedFallbackNameID = alloc(st.ElidedFallbackName)
+			st.ElidedFallbackNameID = alloc(st.ElidedFallbackNameID, st.ElidedFallbackName)
 		}
 	}
 
@@ -101,41 +123,88 @@ func canonicalizeVariationNames(fv *fvar.Table, st *stat.Table, reserved func(na
 
 var errNoFreeNameID = errors.New("sfnt: too many name table entries")
 
-// reservedNameIDs returns a function which reports whether a name ID is a key
-// of extra or is in fp.
-func reservedNameIDs(extra map[name.ID]string, fp nameIDSet) func(name.ID) bool {
-	return func(id name.ID) bool {
-		_, ok := extra[id]
-		return ok || fp.Contains(id)
+// variationIDs tracks existing references separately from the default
+// variation strings, which live in fvar and STAT rather than Table.Extra.
+type variationIDs struct {
+	extra     map[name.ID]string
+	fp        nameIDSet
+	localized map[name.ID]bool
+	copies    map[name.ID][]name.ID
+}
+
+func (f *Font) variationIDs() *variationIDs {
+	ids := &variationIDs{
+		fp:        featureParamNameSet(f.Gsub, f.Gpos),
+		localized: make(map[name.ID]bool),
+		copies:    make(map[name.ID][]name.ID),
+	}
+	for key, t := range f.Names.All() {
+		if key == defaultNameKey {
+			ids.extra = t.Extra
+			continue
+		}
+		// The default instance and STAT fallback can refer to the
+		// standard subfamily names rather than font-specific names.
+		if t.Subfamily != "" {
+			ids.localized[2] = true
+		}
+		if t.TypographicSubfamily != "" {
+			ids.localized[17] = true
+		}
+		for id := range t.Extra {
+			ids.localized[id] = true
+		}
+	}
+	return ids
+}
+
+// Copy rather than move: a feature may still refer to the old ID.
+func (ids *variationIDs) copyTranslations(names name.Info) {
+	if len(ids.copies) == 0 {
+		return
+	}
+	for key, t := range names.All() {
+		if key == defaultNameKey {
+			continue
+		}
+		for id, dests := range ids.copies {
+			text := t.Get(id)
+			if text == "" {
+				continue
+			}
+			if t.Extra == nil {
+				t.Extra = make(map[name.ID]string)
+			}
+			for _, dest := range dests {
+				t.Extra[dest] = text
+			}
+		}
 	}
 }
 
-// readNames fills f.ExtraNames from the "name" table and canonicalizes the
-// name IDs of the variation tables, as Write would assign them.  Where the
-// names do not fit into the font-specific range of name IDs, the name
-// references of the feature parameters, the extra names and finally the
-// variation names are dropped in turn, until they do.
-func (f *Font) readNames(t *name.Table) {
-	// the IDs as stored in the file, before any are reassigned
+// readNames assigns the same variation IDs as Write.  If the IDs run out,
+// drop feature references, extra names and variation names in that order.
+func (f *Font) readNames() {
 	owned := variationNameIDs(f.Fvar, f.Stat)
-
-	fp := featureParamNameSet(f.Gsub, f.Gpos)
-	extra := readExtraNames(t, owned, fp)
-	if f.canonicalizeNames(reservedNameIDs(extra, fp)) {
-		f.ExtraNames = extra
+	for _, t := range f.Names.All() {
+		maps.DeleteFunc(t.Extra, func(id name.ID, val string) bool {
+			return id < minExtraNameID || id > maxExtraNameID || val == ""
+		})
+	}
+	if f.canonicalizeNames(owned) {
 		return
 	}
 
 	dropFeatureParamNames(f.Gsub)
 	dropFeatureParamNames(f.Gpos)
-	extra = readExtraNames(t, owned, nil)
-	if f.canonicalizeNames(reservedNameIDs(extra, nil)) {
-		f.ExtraNames = extra
+	if f.canonicalizeNames(owned) {
 		return
 	}
 
-	f.ExtraNames = nil
-	if f.canonicalizeNames(reservedNameIDs(nil, nil)) {
+	for _, t := range f.Names.All() {
+		t.Extra = nil
+	}
+	if f.canonicalizeNames(owned) {
 		return
 	}
 
@@ -153,30 +222,38 @@ func (f *Font) readNames(t *name.Table) {
 	}
 }
 
-// canonicalizeNames replaces f.Fvar and f.Stat by copies with canonical name
-// IDs, as assigned by [cloneVariationNames].  If the names do not fit into the
-// font-specific range of name IDs, f is left unchanged and the result is
-// false.
-func (f *Font) canonicalizeNames(reserved func(name.ID) bool) bool {
-	fv, st, _, err := cloneVariationNames(f.Fvar, f.Stat, reserved)
+// canonicalizeNames removes default variation strings unless a feature
+// still needs them.  On failure the original variation IDs remain intact.
+func (f *Font) canonicalizeNames(owned map[name.ID]bool) bool {
+	ids := f.variationIDs()
+	if en := f.Names.Windows["en-US"]; en != nil {
+		maps.DeleteFunc(en.Extra, func(id name.ID, _ string) bool {
+			return owned[id] && !ids.fp.Contains(id)
+		})
+		if len(en.Extra) == 0 {
+			en.Extra = nil
+		}
+	}
+	fv, st, _, err := cloneVariationNames(f.Fvar, f.Stat, ids)
 	if err != nil {
 		return false
 	}
+	ids.copyTranslations(f.Names)
 	f.Fvar, f.Stat = fv, st
 	return true
 }
 
 // cloneVariationNames returns copies of fv and st with the name IDs assigned
 // by [canonicalizeVariationNames], together with the allocated strings.
-// Either table may be nil.  The arguments are not modified.
-func cloneVariationNames(fv *fvar.Table, st *stat.Table, reserved func(name.ID) bool) (*fvar.Table, *stat.Table, map[name.ID]string, error) {
+// Either table may be nil.  Only ids.copies is modified.
+func cloneVariationNames(fv *fvar.Table, st *stat.Table, ids *variationIDs) (*fvar.Table, *stat.Table, map[name.ID]string, error) {
 	if fv != nil {
 		fv = cloneFvar(fv)
 	}
 	if st != nil {
 		st = cloneStat(st)
 	}
-	extra, err := canonicalizeVariationNames(fv, st, reserved)
+	extra, err := canonicalizeVariationNames(fv, st, ids)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -297,31 +374,31 @@ func cloneStat(t *stat.Table) *stat.Table {
 
 // assignAxisValueName returns a copy of av with its NameID reassigned when its
 // resolved Name is non-empty.
-func assignAxisValueName(av stat.AxisValue, alloc func(string) uint16) stat.AxisValue {
+func assignAxisValueName(av stat.AxisValue, alloc func(uint16, string) uint16) stat.AxisValue {
 	switch v := av.(type) {
 	case *stat.Format1:
 		c := *v
 		if c.Name != "" {
-			c.NameID = alloc(c.Name)
+			c.NameID = alloc(c.NameID, c.Name)
 		}
 		return &c
 	case *stat.Format2:
 		c := *v
 		if c.Name != "" {
-			c.NameID = alloc(c.Name)
+			c.NameID = alloc(c.NameID, c.Name)
 		}
 		return &c
 	case *stat.Format3:
 		c := *v
 		if c.Name != "" {
-			c.NameID = alloc(c.Name)
+			c.NameID = alloc(c.NameID, c.Name)
 		}
 		return &c
 	case *stat.Format4:
 		c := *v
 		c.Values = slices.Clone(v.Values)
 		if c.Name != "" {
-			c.NameID = alloc(c.Name)
+			c.NameID = alloc(c.NameID, c.Name)
 		}
 		return &c
 	default:
@@ -429,33 +506,43 @@ func featureParamNameIDs(rr []nameIDRange, g *gtab.Info) []nameIDRange {
 	return rr
 }
 
-// Valid range for the IDs in Font.ExtraNames.
+// Valid range for font-specific name IDs.
 const (
 	minExtraNameID name.ID = 256
 	maxExtraNameID name.ID = 32767
 )
 
-// readExtraNames collects the font-specific strings of the name table which
-// are not owned by the variation tables, together with all strings
-// referenced from feature parameters.  owned holds the name IDs which the
-// variation tables refer to.
-func readExtraNames(t *name.Table, owned map[name.ID]bool, fp nameIDSet) map[name.ID]string {
-	if t == nil || len(t.Extra) == 0 {
-		return nil
+// assignVariationNameIDs prepares copies of fvar, STAT and name for writing.
+func (f *Font) assignVariationNameIDs() (*fvar.Table, *stat.Table, name.Info, error) {
+	ids := f.variationIDs()
+	fv, st, extra, err := cloneVariationNames(f.Fvar, f.Stat, ids)
+	if err != nil {
+		return nil, nil, name.Info{}, err
 	}
+	names := f.Names.Clone()
+	ids.copyTranslations(names)
+	if len(extra) > 0 {
+		en := names.Windows.GetOrCreate("en-US")
+		maps.Copy(extra, en.Extra)
+		en.Extra = extra
+	}
+	return fv, st, names, nil
+}
 
-	var res map[name.ID]string
-	for id, val := range t.Extra {
-		if id < minExtraNameID || id > maxExtraNameID || val == "" {
-			continue
+func (f *Font) checkExtraNames() error {
+	preserved := preservedVariationNameIDs(f.Fvar, f.Stat)
+	for key, t := range f.Names.All() {
+		for id, val := range t.Extra {
+			if key == defaultNameKey && preserved[id] {
+				return fmt.Errorf("sfnt: extra name ID %d is used by a variation table", id)
+			}
+			if id < minExtraNameID || id > maxExtraNameID {
+				return fmt.Errorf("sfnt: extra name ID %d out of range", id)
+			}
+			if val == "" {
+				return fmt.Errorf("sfnt: empty string for extra name ID %d", id)
+			}
 		}
-		if owned[id] && !fp.Contains(id) {
-			continue
-		}
-		if res == nil {
-			res = make(map[name.ID]string)
-		}
-		res[id] = val
 	}
-	return res
+	return nil
 }

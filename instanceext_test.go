@@ -273,9 +273,10 @@ type instanceNames struct {
 }
 
 func namesOf(f *sfnt.Font) instanceNames {
+	names := f.Names.Choose()
 	return instanceNames{
-		f.FamilyName, f.Subfamily, f.FullName,
-		f.TypographicFamily, f.TypographicSubfamily, f.WWSFamily, f.WWSSubfamily,
+		names.Family, names.Subfamily, names.FullName,
+		names.TypographicFamily, names.TypographicSubfamily, names.WWSFamily, names.WWSSubfamily,
 	}
 }
 
@@ -304,9 +305,9 @@ func TestInstantiateNaming(t *testing.T) {
 	// of the variable font, not the four-style family of its default instance.
 	t.Run("named-instance", func(t *testing.T) {
 		f := debug.MakeVarFont()
-		f.FamilyName = "QuireVar Light"
-		f.TypographicFamily = "QuireVar"
-		f.TypographicSubfamily = "Light"
+		f.Names.Windows.GetOrCreate("en-US").Family = "QuireVar Light"
+		f.Names.Windows.GetOrCreate("en-US").TypographicFamily = "QuireVar"
+		f.Names.Windows.GetOrCreate("en-US").TypographicSubfamily = "Light"
 		inst, err := f.Instantiate(map[string]float64{"wght": 700, "wdth": 75})
 		if err != nil {
 			t.Fatal(err)
@@ -496,9 +497,9 @@ func TestInstantiateNaming(t *testing.T) {
 
 	t.Run("generated", func(t *testing.T) {
 		f := debug.MakeVarFont()
-		f.FamilyName = "QuireVar Light"
-		f.TypographicFamily = "QuireVar"
-		f.TypographicSubfamily = "Light"
+		f.Names.Windows.GetOrCreate("en-US").Family = "QuireVar Light"
+		f.Names.Windows.GetOrCreate("en-US").TypographicFamily = "QuireVar"
+		f.Names.Windows.GetOrCreate("en-US").TypographicSubfamily = "Light"
 		inst, err := f.Instantiate(map[string]float64{"wght": 650})
 		if err != nil {
 			t.Fatal(err)
@@ -532,15 +533,15 @@ func TestInstantiateNaming(t *testing.T) {
 		wws := debug.MakeVarFont()
 		wws.IsWWS = true
 		caption := debug.MakeVarFont()
-		caption.WWSFamily = "QuireVar Caption"
-		caption.WWSSubfamily = "Regular"
+		caption.Names.Windows.GetOrCreate("en-US").WWSFamily = "QuireVar Caption"
+		caption.Names.Windows.GetOrCreate("en-US").WWSSubfamily = "Regular"
 		opsz := varFontWithAxis(fvar.Axis{Tag: "opsz", Min: 6, Default: 12, Max: 72, Name: "Optical Size"},
 			fvar.Instance{Coordinates: []float64{400, 6}, PostScriptNameID: 0xFFFF, Name: "Caption"})
-		opsz.WWSFamily = "QuireVar Caption"
-		opsz.WWSSubfamily = "Regular"
+		opsz.Names.Windows.GetOrCreate("en-US").WWSFamily = "QuireVar Caption"
+		opsz.Names.Windows.GetOrCreate("en-US").WWSSubfamily = "Regular"
 		// a WWS subfamily without a WWS family names nothing
 		noFamily := debug.MakeVarFont()
-		noFamily.WWSSubfamily = "Regular"
+		noFamily.Names.Windows.GetOrCreate("en-US").WWSSubfamily = "Regular"
 		for _, tc := range []struct {
 			f                 *sfnt.Font
 			coords            map[string]float64
@@ -559,9 +560,10 @@ func TestInstantiateNaming(t *testing.T) {
 			if inst.IsWWS != tc.want {
 				t.Errorf("%v: IsWWS = %t, want %t", tc.coords, inst.IsWWS, tc.want)
 			}
-			if inst.WWSFamily != tc.family || inst.WWSSubfamily != tc.subfamily {
+			names := inst.Names.Choose()
+			if names.WWSFamily != tc.family || names.WWSSubfamily != tc.subfamily {
 				t.Errorf("%v: WWS names %q, %q, want %q, %q", tc.coords,
-					inst.WWSFamily, inst.WWSSubfamily, tc.family, tc.subfamily)
+					names.WWSFamily, names.WWSSubfamily, tc.family, tc.subfamily)
 			}
 		}
 	})
@@ -623,7 +625,7 @@ func TestInstantiateNaming(t *testing.T) {
 	t.Run("long-name-fallback", func(t *testing.T) {
 		f := debug.MakeVarFont()
 		f.VariationsPostScriptName = ""
-		f.FamilyName = strings.Repeat("A", 200)
+		f.Names.Windows.GetOrCreate("en-US").Family = strings.Repeat("A", 200)
 		inst, err := f.Instantiate(map[string]float64{"wght": 650})
 		if err != nil {
 			t.Fatal(err)
@@ -662,7 +664,7 @@ func TestInstantiateNaming(t *testing.T) {
 	t.Run("non-ascii-prefix", func(t *testing.T) {
 		f := debug.MakeVarFont()
 		f.Fvar.Instances = nil
-		f.FamilyName = "Quire Var"
+		f.Names.Windows.GetOrCreate("en-US").Family = "Quire Var"
 		f.VariationsPostScriptName = "宋体"
 
 		inst, err := f.Instantiate(nil)

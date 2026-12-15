@@ -19,6 +19,7 @@ import (
 	"seehuhn.de/go/sfnt/cmap"
 	"seehuhn.de/go/sfnt/glyf"
 	"seehuhn.de/go/sfnt/glyph"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/os2"
 	"seehuhn.de/go/sfnt/parser"
 )
@@ -155,13 +156,15 @@ func MakeSimpleFont() *sfnt.Font {
 
 	now := time.Now()
 	res := &sfnt.Font{
-		FamilyName: "Debug",
-		Subfamily:  "Regular",
-		FullName:   "Debug Regular",
-		FontName:   "Debug-Regular",
-		Width:      info.Width,
-		Weight:     info.Weight,
-		IsRegular:  true,
+		Names: name.English(name.Table{
+			Family:    "Debug",
+			Subfamily: "Regular",
+			FullName:  "Debug Regular",
+		}),
+		FontName:  "Debug-Regular",
+		Width:     info.Width,
+		Weight:    info.Weight,
+		IsRegular: true,
 
 		CodePageRange: 1 << os2.CP1252,
 

@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- `Font.Names` replaces the single-language family, style, descriptive
+  and licence fields and `Font.ExtraNames`.  This breaks existing code.
+  Use `f.Names.Choose().Family` in place of `f.FamilyName`, or pass
+  language preferences to `Choose`.  Edit the underlying records, for
+  example `f.Names.Windows.GetOrCreate("fr-FR").Family = "Exemple"`.
+  `name.English(name.Table{Family: "Example"})` constructs a single
+  Windows record without synthesizing a second Macintosh copy.
+- Reading, writing and subsetting retain localized names, including
+  translations of variation and feature labels.  `Font.Clone` now copies
+  the names independently.  `Font.SetNames` replaces family and style
+  names across languages, leaving unrelated metadata intact.
+
+### Added
+- `name.Info.All` and `name.Info.Get` enumerate and look up name tables
+  by platform ID and language tag.
+- `name.Decode` and `name.Info.Encode` support Unicode records, Windows symbol and
+  full-repertoire encodings, format 1 language tags and the common
+  subsets of four legacy Macintosh CJK encodings.
+
 ## [v0.8.0] (2026-11-10)
 
 ### Changed

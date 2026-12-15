@@ -20,6 +20,7 @@ import (
 	"seehuhn.de/go/sfnt/hvar"
 	"seehuhn.de/go/sfnt/maxp"
 	"seehuhn.de/go/sfnt/mvar"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/opentype/coverage"
 	"seehuhn.de/go/sfnt/opentype/device"
 	"seehuhn.de/go/sfnt/opentype/gdef"
@@ -121,9 +122,11 @@ func MakeVarFont() *sfnt.Font {
 	}
 
 	f := &sfnt.Font{
-		FamilyName:         "QuireVar",
-		Subfamily:          "Regular",
-		FullName:           "QuireVar Regular",
+		Names: name.English(name.Table{
+			Family:    "QuireVar",
+			Subfamily: "Regular",
+			FullName:  "QuireVar Regular",
+		}),
 		FontName:           "QuireVar-Regular",
 		CreationTime:       fixtureDate,
 		ModificationTime:   fixtureDate,

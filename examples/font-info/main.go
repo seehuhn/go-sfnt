@@ -27,7 +27,8 @@ func main() {
 			log.Fatal(err)
 		}
 
-		fmt.Println("  FamilyName:", info.FamilyName)
+		names := info.Names.Choose()
+		fmt.Println("  FamilyName:", names.Family)
 		fmt.Println("  Width:", info.Width)
 		fmt.Println("  Weight:", info.Weight)
 		fmt.Println("  IsItalic:", info.IsItalic)
@@ -39,23 +40,23 @@ func main() {
 		fmt.Println("  Version:", info.Version)
 		fmt.Println("  CreationTime:", info.CreationTime)
 		fmt.Println("  ModificationTime:", info.ModificationTime)
-		if info.Description != "" {
-			fmt.Println("  Description:", info.Description)
+		if names.Description != "" {
+			fmt.Println("  Description:", names.Description)
 		}
-		if info.SampleText != "" {
-			fmt.Println("  SampleText:", info.SampleText)
+		if names.SampleText != "" {
+			fmt.Println("  SampleText:", names.SampleText)
 		}
-		if info.Copyright != "" {
-			fmt.Println("  Copyright:", info.Copyright)
+		if names.Copyright != "" {
+			fmt.Println("  Copyright:", names.Copyright)
 		}
-		if info.Trademark != "" {
-			fmt.Println("  Trademark:", info.Trademark)
+		if names.Trademark != "" {
+			fmt.Println("  Trademark:", names.Trademark)
 		}
-		if info.License != "" {
-			fmt.Println("  License:", info.License)
+		if names.License != "" {
+			fmt.Println("  License:", names.License)
 		}
-		if info.LicenseURL != "" {
-			fmt.Println("  LicenseURL:", info.LicenseURL)
+		if names.LicenseURL != "" {
+			fmt.Println("  LicenseURL:", names.LicenseURL)
 		}
 		fmt.Println("  PermUse:", info.PermUse)
 		fmt.Println("  UnitsPerEm:", info.UnitsPerEm)

@@ -118,7 +118,9 @@ func TestDecodeOverlapExceedsBudget(t *testing.T) {
 		platformID, encodingID, language uint16
 		fill                             []byte
 	}{
+		{"Unicode", 0, 4, 0, []byte{0x20, 0xAC}},
 		{"Macintosh", 1, 0, 0, []byte{0xAA}},
+		{"Macintosh Chinese", 1, 25, 33, []byte{0xd6, 0xd0}},
 		{"Windows", 3, 1, 0x0409, []byte{0x20, 0xAC}},
 	} {
 		data := sharedStorage(tc.platformID, tc.encodingID, tc.language, tc.fill)
@@ -134,6 +136,30 @@ func TestDecodeOverlapExceedsBudget(t *testing.T) {
 		_, err := decode(data)
 		if !errors.Is(err, membudget.ErrExceeded) {
 			t.Errorf("%s: error %v, want %v", tc.label, err, membudget.ErrExceeded)
+		}
+	}
+}
+
+func TestLanguageTagsRoundTrip(t *testing.T) {
+	info := &Info{
+		Unicode: Tables{"und": {Family: "字😀"}, "zh-Hant-HK": {Family: "字體"}},
+		Mac:     Tables{"en-x-test": {Family: "Grüße"}},
+		Windows: Tables{"en-x-test": {Family: "字😀"}, "zh-Hant-HK": {Family: "字體"}},
+	}
+	for _, enc := range []uint16{0, 1, 10} {
+		data, err := info.Encode(enc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if binary.BigEndian.Uint16(data) != 1 {
+			t.Fatal("expected format 1 for custom language tags")
+		}
+		back, err := decode(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(info, back); diff != "" {
+			t.Errorf("encoding %d (-want +got):\n%s", enc, diff)
 		}
 	}
 }
@@ -161,6 +187,8 @@ func FuzzNames(f *testing.F) {
 			},
 		},
 	}
+	f.Add(mustEncode(f, info))
+	info.Unicode = Tables{"und": {Family: "字体"}, "zh-Hant-HK": {Family: "字體"}}
 	f.Add(mustEncode(f, info))
 
 	f.Fuzz(func(t *testing.T, in []byte) {
@@ -190,12 +218,8 @@ func FuzzNames(f *testing.F) {
 	})
 }
 
-// A Macintosh record is written in MacRoman, which covers the Latin scripts
-// only, and [mac.Encode] substitutes for what it cannot represent rather than
-// failing.  Such a string is left out of the Macintosh record, since a reader
-// would otherwise take the substitutions for the name.  This also keeps the
-// Macintosh and Windows records of name ID 6 saying the same thing, which the
-// OpenType specification requires of them.
+// Substituting characters outside MacRoman would make the Macintosh and
+// Windows PostScript names disagree.
 func TestEncodeOmitsUnrepresentableMacRecords(t *testing.T) {
 	for _, tc := range []struct {
 		label  string
@@ -254,6 +278,12 @@ func mustEncode(t testing.TB, info *Info) []byte {
 // Names which exceed the 16-bit lengths and offsets of the table are
 // rejected.
 func TestEncodeTooLarge(t *testing.T) {
+	tag := "x" + strings.Repeat("-a", 20000)
+	info := &Info{Unicode: Tables{tag: {Family: "A"}}}
+	if _, err := info.Encode(1); err != ErrTooLarge {
+		t.Errorf("long language tag: error %v, want ErrTooLarge", err)
+	}
+
 	long := strings.Repeat("x", 40000) // 80000 bytes in UTF-16
 	manyIDs := make(map[ID]string)
 	for i := range 6000 {

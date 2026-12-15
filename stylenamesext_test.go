@@ -11,6 +11,7 @@ import (
 
 	"seehuhn.de/go/sfnt"
 	"seehuhn.de/go/sfnt/internal/debug"
+	"seehuhn.de/go/sfnt/name"
 )
 
 func TestSetNames(t *testing.T) {
@@ -73,17 +74,19 @@ func TestSetNames(t *testing.T) {
 		},
 	} {
 		f := &sfnt.Font{
-			IsBold:               tc.bold,
-			IsItalic:             tc.italic,
-			IsOblique:            tc.oblique,
-			IsRegular:            !tc.regular,
-			FamilyName:           "Old",
-			Subfamily:            "Old",
-			FullName:             "Old",
-			TypographicFamily:    "Old",
-			TypographicSubfamily: "Old",
-			WWSFamily:            "Old",
-			WWSSubfamily:         "Old",
+			IsBold:    tc.bold,
+			IsItalic:  tc.italic,
+			IsOblique: tc.oblique,
+			IsRegular: !tc.regular,
+			Names: name.English(name.Table{
+				Family:               "Old",
+				Subfamily:            "Old",
+				FullName:             "Old",
+				TypographicFamily:    "Old",
+				TypographicSubfamily: "Old",
+				WWSFamily:            "Old",
+				WWSSubfamily:         "Old",
+			}),
 		}
 		f.SetNames("Quire Sans", tc.style)
 		if diff := cmp.Diff(tc.want, namesOf(f)); diff != "" {

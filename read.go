@@ -161,6 +161,8 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		}
 	}
 
+	names := name.Info{Windows: make(name.Tables), Mac: make(name.Tables), Unicode: make(name.Tables)}
+	var global globalNames
 	var nameTable *name.Table
 	nameData, err := dir.ReadTableBytes(rr, "name")
 	if err != nil && !header.IsMissing(err) {
@@ -171,17 +173,9 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		if err != nil {
 			return nil, fmt.Errorf("name table: %w", err)
 		}
-		winTab, winConf := nameInfo.Windows.Choose(language.AmericanEnglish)
-		macTab, macConf := nameInfo.Mac.Choose(language.AmericanEnglish)
-		primary, fallback, fallbackConf := winTab, macTab, macConf
-		if (winConf < language.High && macConf > winConf) || winTab == nil {
-			primary, fallback, fallbackConf = macTab, winTab, winConf
-		}
-		if fallbackConf < language.Low {
-			// names in an unrelated language
-			fallback = nil
-		}
-		nameTable = name.Merged(primary, fallback)
+		names = *nameInfo
+		global = extractGlobalNames(names)
+		nameTable = names.Choose()
 	}
 
 	var postInfo *post.Info
@@ -365,20 +359,20 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		CMapTable: cmapTable,
 	}
 
-	if nameTable != nil {
-		info.FamilyName = nameTable.Family
-		info.Subfamily = nameTable.Subfamily
-		info.FullName = nameTable.FullName
-		info.TypographicFamily = nameTable.TypographicFamily
-		info.TypographicSubfamily = nameTable.TypographicSubfamily
-		info.WWSFamily = nameTable.WWSFamily
-		info.WWSSubfamily = nameTable.WWSSubfamily
-	}
-	if info.FamilyName == "" && fontInfo != nil {
-		info.FamilyName = fontInfo.FamilyName
-	}
-	if info.FullName == "" && fontInfo != nil {
-		info.FullName = fontInfo.FullName
+	info.Names = names
+	if fontInfo != nil {
+
+		if (nameTable == nil || nameTable.Family == "") && fontInfo.FamilyName != "" {
+			info.Names.Windows.GetOrCreate("en-US").Family = fontInfo.FamilyName
+		}
+		if (nameTable == nil || nameTable.FullName == "") && fontInfo.FullName != "" {
+			info.Names.Windows.GetOrCreate("en-US").FullName = fontInfo.FullName
+		}
+		if nameTable == nil {
+			en := info.Names.Windows.GetOrCreate("en-US")
+			en.Copyright = fontInfo.Copyright
+			en.Trademark = fontInfo.Notice
+		}
 	}
 	// Entry 6 of the "name" table is the PostScript name of the font, so a
 	// well-formed entry wins.  A CFF font program names itself as well, and the
@@ -387,14 +381,14 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 	// is used where entry 6 is missing, as in an OpenType/CFF font embedded in a
 	// PDF file, where the "name" table need not be present, and where entry 6
 	// holds something it is not allowed to hold.
-	if nameTable != nil && canBeNameID6(nameTable.PostScriptName) {
-		info.FontName = nameTable.PostScriptName
+	if global.validFontName {
+		info.FontName = global.fontName
 	}
 	if info.FontName == "" && fontInfo != nil {
 		info.FontName = info.repairFontName(fontInfo.FontName)
 	}
-	if info.FontName == "" && nameTable != nil {
-		info.FontName = info.repairFontName(nameTable.PostScriptName)
+	if info.FontName == "" {
+		info.FontName = info.repairFontName(global.fontName)
 	}
 	if info.FontName == "" {
 		info.FontName = info.deriveFontName()
@@ -407,13 +401,8 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		info.Weight = os2.WeightFromString(fontInfo.Weight)
 	}
 
-	if nameTable != nil {
-		info.Description = nameTable.Description
-		info.SampleText = nameTable.SampleText
-	}
-
-	if ver, ok := getNameTableVersion(nameTable); ok {
-		info.Version = ver
+	if global.hasVersion {
+		info.Version = global.version
 	} else if headInfo != nil {
 		info.Version = headInfo.FontRevision.Round()
 	} else if ver, ok := getCFFVersion(fontInfo); ok {
@@ -424,15 +413,6 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		info.ModificationTime = headInfo.Modified
 	}
 
-	if nameTable != nil {
-		info.Copyright = nameTable.Copyright
-		info.Trademark = nameTable.Trademark
-		info.License = nameTable.License
-		info.LicenseURL = nameTable.LicenseURL
-	} else if fontInfo != nil {
-		info.Copyright = fontInfo.Copyright
-		info.Trademark = fontInfo.Notice
-	}
 	if os2Info != nil {
 		info.PermUse = os2Info.PermUse
 		info.OpticalSize = os2Info.OpticalSize
@@ -540,7 +520,7 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 		info.IsOblique = os2Info.IsOblique
 		// WWS names show that the family and subfamily names do not
 		// follow the WWS model, whatever the flag claims
-		info.IsWWS = os2Info.IsWWS && info.WWSFamily == "" && info.WWSSubfamily == ""
+		info.IsWWS = os2Info.IsWWS && !info.hasWWSNames()
 	}
 
 	if os2Info != nil {
@@ -718,7 +698,9 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 	if info.Fvar != nil {
 		axisCount := len(info.Fvar.Axes)
 
-		// resolve informational names and retain name ID 25
+		info.VariationsPostScriptName = global.variationsPostScriptName
+
+		// resolve informational names
 		if nameTable != nil {
 			for i := range info.Fvar.Axes {
 				info.Fvar.Axes[i].Name = nameTable.Get(name.ID(info.Fvar.Axes[i].NameID))
@@ -726,11 +708,12 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 			for i := range info.Fvar.Instances {
 				inst := &info.Fvar.Instances[i]
 				inst.Name = nameTable.Get(name.ID(inst.NameID))
-				if inst.PostScriptNameID != 0xFFFF {
+				if inst.PostScriptNameID == 6 {
+					inst.PostScriptName = repairNameID6(global.fontName)
+				} else if inst.PostScriptNameID != 0xFFFF {
 					inst.PostScriptName = repairNameID6(nameTable.Get(name.ID(inst.PostScriptNameID)))
 				}
 			}
-			info.VariationsPostScriptName = repairVariationsName(nameTable.VariationsPostScriptName)
 		}
 
 		if dir.Has("avar") {
@@ -828,7 +811,8 @@ func Read(r io.Reader, budget *membudget.Budget) (*Font, error) {
 	// canonicalize the NameID fields so they match what Write would assign;
 	// this keeps read-write-read round trips stable even when the file's
 	// stored IDs use a different numbering.
-	info.readNames(nameTable)
+	info.readNames()
+	info.Names.Prune()
 
 	return info, nil
 }
@@ -918,15 +902,59 @@ func resolveStatNames(t *stat.Table, nameTable *name.Table) {
 	}
 }
 
-func getNameTableVersion(t *name.Table) (head.Version, bool) {
-	if t == nil {
-		return 0, false
+var defaultNameKey = name.Key{PlatformID: 3, Language: "en-US"}
+
+type globalNames struct {
+	fontName                 string
+	validFontName            bool
+	variationsPostScriptName string
+	version                  head.Version
+	hasVersion               bool
+}
+
+// extractGlobalNames removes the fields regenerated by makeName before
+// choosing a language.  Prefer Windows US English and Macintosh English,
+// but accept each field independently from any language.
+func extractGlobalNames(names name.Info) globalNames {
+	var g globalNames
+	add := func(t *name.Table) {
+		if t == nil {
+			return
+		}
+		if !g.validFontName && t.PostScriptName != "" {
+			// Keep the first malformed name for repair if no valid one exists.
+			g.validFontName = canBeNameID6(t.PostScriptName)
+			if g.validFontName || g.fontName == "" {
+				g.fontName = t.PostScriptName
+			}
+		}
+		if g.variationsPostScriptName == "" {
+			g.variationsPostScriptName = repairVariationsName(t.VariationsPostScriptName)
+		}
+		if !g.hasVersion && t.Version != "" {
+			if v, err := head.VersionFromString(t.Version); err == nil {
+				g.version, g.hasVersion = v, true
+			}
+		}
 	}
-	v, err := head.VersionFromString(t.Version)
-	if err != nil {
-		return 0, false
+	macEnglish := name.Key{PlatformID: 1, Language: "en"}
+	add(names.Get(defaultNameKey))
+	add(names.Get(macEnglish))
+	for key, t := range names.All() {
+		if key != defaultNameKey && key != macEnglish {
+			add(t)
+		}
+		clearGlobalNames(key, t)
 	}
-	return v, true
+	names.Prune()
+	return g
+}
+
+func clearGlobalNames(key name.Key, t *name.Table) {
+	if key == defaultNameKey {
+		t.Identifier, t.Version = "", ""
+	}
+	t.PostScriptName, t.VariationsPostScriptName = "", ""
 }
 
 func getCFFVersion(fontInfo *type1.FontInfo) (head.Version, bool) {

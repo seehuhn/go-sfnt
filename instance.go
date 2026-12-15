@@ -23,6 +23,7 @@ import (
 	"seehuhn.de/go/sfnt/hmtx"
 	"seehuhn.de/go/sfnt/internal/vardelta"
 	"seehuhn.de/go/sfnt/mvar"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/opentype/gtab"
 	"seehuhn.de/go/sfnt/os2"
 	"seehuhn.de/go/sfnt/variation"
@@ -249,7 +250,7 @@ func (f *Font) Instantiate(coords map[string]float64) (*Font, error) {
 	if style == "" {
 		style = instanceStyle(f, userValues)
 	}
-	setInstanceNames(&out, f, style, allWWS)
+	setInstanceNames(&out, f, inst, style, allWWS)
 
 	return &out, nil
 }
@@ -261,17 +262,57 @@ func (f *Font) Instantiate(coords map[string]float64) (*Font, error) {
 //
 // The WWS family of f carries over where the axes vary only weight, width
 // and slope, with the style name as the WWS subfamily.
-func setInstanceNames(out *Font, f *Font, style string, allWWS bool) {
-	family := f.FamilyName
-	if f.TypographicFamily != "" {
-		family = f.TypographicFamily
+func setInstanceNames(out *Font, f *Font, inst *fvar.Instance, style string, allWWS bool) {
+	names := f.Names.Choose()
+	family := names.Family
+	if names.TypographicFamily != "" {
+		family = names.TypographicFamily
 	}
+	out.Names = f.Names.Clone()
 	out.SetNames(family, style)
 
-	if allWWS && f.WWSFamily != "" {
-		out.WWSFamily = f.WWSFamily
-		out.WWSSubfamily = out.styleName()
+	en := out.Names.Windows["en-US"]
+	if allWWS && names.WWSFamily != "" {
+		en.WWSFamily = names.WWSFamily
+		en.WWSSubfamily = out.styleName()
 	}
+
+	// The English four-style rules cannot split a translated instance
+	// name into family and subfamily.  Keep the translation intact.
+	owned := variationNameIDs(f.Fvar, f.Stat)
+	fp := featureParamNameSet(out.Gsub, out.Gpos)
+	for key, t := range out.Names.All() {
+		if key == defaultNameKey {
+			continue
+		}
+		orig := f.Names.Get(key)
+		t.TypographicFamily = orig.TypographicFamily
+		if t.TypographicFamily == "" {
+			t.TypographicFamily = orig.Family
+		}
+		if en.Family == family {
+			t.Family = t.TypographicFamily
+		}
+		if inst != nil && inst.NameID != 0 {
+			t.TypographicSubfamily = orig.Get(name.ID(inst.NameID))
+			if en.Subfamily == style {
+				t.Subfamily = t.TypographicSubfamily
+			}
+			if t.TypographicFamily != "" && t.TypographicSubfamily != "" {
+				t.FullName = fullName(t.TypographicFamily, t.TypographicSubfamily)
+			}
+		}
+		if allWWS && orig.WWSFamily != "" {
+			t.WWSFamily, t.WWSSubfamily = orig.WWSFamily, t.TypographicSubfamily
+		}
+		maps.DeleteFunc(t.Extra, func(id name.ID, _ string) bool {
+			return owned[id] && !fp.Contains(id)
+		})
+		if len(t.Extra) == 0 {
+			t.Extra = nil
+		}
+	}
+	out.Names.Prune()
 }
 
 // ConvertCFF2 returns a copy of the font with its CFF2 glyph outlines
@@ -292,6 +333,7 @@ func (f *Font) ConvertCFF2() (*Font, error) {
 
 	// static font: no axes to pin, so metrics and naming stay untouched.
 	out := *f
+	out.Names = f.Names.Clone()
 	if err := instanceCFF2(f, &out, o, nil); err != nil {
 		return nil, err
 	}
@@ -589,7 +631,7 @@ func instanceName(f *Font, inst *fvar.Instance, userValues []float64, maxLen int
 	if prefix == "" {
 		// no prefix of its own: fall back to the family name, stripped down to
 		// the same character set
-		prefix = keepAlnum(f.FamilyName)
+		prefix = keepAlnum(f.Names.Choose().Family)
 	}
 	tags := axisTagNames(f.Fvar.Axes)
 	var b strings.Builder

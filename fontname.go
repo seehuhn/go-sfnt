@@ -186,13 +186,14 @@ func (f *Font) checkPSNames() error {
 // and otherwise from the full name or the family name alone.  The result is
 // never empty.
 func (f *Font) deriveFontName() string {
-	fam := f.repairFontName(f.FamilyName)
-	sub := f.repairFontName(f.Subfamily)
+	names := f.Names.Choose()
+	fam := f.repairFontName(names.Family)
+	sub := f.repairFontName(names.Subfamily)
 	// the repaired parts are valid names, so only the length can fail
 	if fam != "" && sub != "" && len(fam)+1+len(sub) <= f.MaxFontNameLen() {
 		return fam + "-" + sub
 	}
-	if full := f.repairFontName(f.FullName); full != "" {
+	if full := f.repairFontName(names.FullName); full != "" {
 		return full
 	}
 	if fam != "" {

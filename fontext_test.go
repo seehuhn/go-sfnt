@@ -88,8 +88,8 @@ func swapFvarAxisNameIDs(tb testing.TB, data []byte) []byte {
 
 func TestGetFontInfo(t *testing.T) {
 	font := debug.MakeSimpleFont()
-	font.Trademark = "test trademark notice"
-	font.Copyright = "(c) 2022 test copyright notice"
+	font.Names.Windows.GetOrCreate("en-US").Trademark = "test trademark notice"
+	font.Names.Windows.GetOrCreate("en-US").Copyright = "(c) 2022 test copyright notice"
 
 	fontInfo1 := font.GetFontInfo()
 
@@ -140,7 +140,7 @@ func FuzzFont(f *testing.F) {
 	gg := []*cff.Glyph{g0, g1}
 	fontInfo = &sfnt.Font{
 		FontName:           "Test",
-		FamilyName:         "Test",
+		Names:              name.English(name.Table{Family: "Test"}),
 		Width:              os2.WidthNormal,
 		Weight:             os2.WeightNormal,
 		UnitsPerEm:         1234,
@@ -200,10 +200,10 @@ func FuzzFont(f *testing.F) {
 	// a static font with STAT, the typographic and WWS names, and an optical
 	// size range; a face with WWS names has the WWS flag clear
 	static := debug.MakeSimpleFont()
-	static.TypographicFamily = "Simple Text"
-	static.TypographicSubfamily = "Caption"
-	static.WWSFamily = "Simple Text Caption"
-	static.WWSSubfamily = "Regular"
+	static.Names.Windows.GetOrCreate("en-US").TypographicFamily = "Simple Text"
+	static.Names.Windows.GetOrCreate("en-US").TypographicSubfamily = "Caption"
+	static.Names.Windows.GetOrCreate("en-US").WWSFamily = "Simple Text Caption"
+	static.Names.Windows.GetOrCreate("en-US").WWSSubfamily = "Regular"
 	static.OpticalSize = os2.OpticalSize{Lower: 120, Upper: 200}
 	static.Stat = debug.MakeVarFont().Stat
 	buf.Reset()
@@ -532,7 +532,7 @@ func TestPostScriptNameWriteRejected(t *testing.T) {
 // name would then no longer tell the axes apart.
 func TestInstanceNameSanitized(t *testing.T) {
 	font := debug.MakeVarFont()
-	font.FamilyName = "Quire Var"
+	font.Names.Windows.GetOrCreate("en-US").Family = "Quire Var"
 	font.VariationsPostScriptName = ""
 	// two tags which filtering would reduce to the same string
 	font.Fvar.Axes[0].Tag = "a b\x00"
@@ -555,7 +555,7 @@ func TestInstanceNameSanitized(t *testing.T) {
 // already uses, or the generated name would again fail to tell the axes apart.
 func TestInstanceNameTagClash(t *testing.T) {
 	font := debug.MakeVarFont()
-	font.FamilyName = "Quire Var"
+	font.Names.Windows.GetOrCreate("en-US").Family = "Quire Var"
 	font.VariationsPostScriptName = ""
 	font.Fvar.Axes[0].Tag = "a b\x00" // needs a substitute, would be "X0"
 	font.Fvar.Axes[1].Tag = "X0"      // already uses that name
@@ -608,7 +608,8 @@ func TestNamesSpreadOverPlatforms(t *testing.T) {
 	want := names{"Quire Sans", "Regular", "Quire Sans", "QuireSans"}
 
 	font2 := readBack(t, data)
-	got := names{font2.FamilyName, font2.Subfamily, font2.FullName, font2.FontName}
+	font2Names := font2.Names.Choose()
+	got := names{font2Names.Family, font2Names.Subfamily, font2Names.FullName, font2.FontName}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("names (-want +got):\n%s", diff)
 	}
@@ -618,37 +619,38 @@ func TestNamesSpreadOverPlatforms(t *testing.T) {
 		t.Fatal(err)
 	}
 	font3 := readBack(t, buf.Bytes())
-	got3 := names{font3.FamilyName, font3.Subfamily, font3.FullName, font3.FontName}
+	font3Names := font3.Names.Choose()
+	got3 := names{font3Names.Family, font3Names.Subfamily, font3Names.FullName, font3.FontName}
 	if diff := cmp.Diff(want, got3); diff != "" {
 		t.Errorf("round trip failed (-want +got):\n%s", diff)
 	}
 }
 
-// Names from the other platform fill gaps only if they are in a language
-// close to the one wanted.
+// Only localized names require a close language match.
 func TestNamesFallbackLanguage(t *testing.T) {
 	font := debug.MakeSimpleFont()
 	font.FontName = "Quire-Regular"
 	nameInfo := &name.Info{
 		Mac: name.Tables{"de": {
-			Family:    "Quire Grotesk",
-			Subfamily: "Normal",
+			Family:         "Quire Grotesk",
+			Subfamily:      "Normal",
+			PostScriptName: "QuireGrotesk-Regular",
 		}},
-		Windows: name.Tables{"en-US": {
-			Subfamily:      "Regular",
-			PostScriptName: "Quire-Regular",
-		}},
+		Windows: name.Tables{"en-US": {Subfamily: "Regular"}},
 	}
 	data := editTables(t, font, func(tables map[string][]byte) {
 		tables["name"] = encodeNames(t, nameInfo)
 	})
 
-	// the family comes from the CFF font program, not the German record
 	font2 := readBack(t, data)
-	if got, want := font2.FamilyName, font.FamilyName; got != want {
+	if got, want := font2.FontName, "QuireGrotesk-Regular"; got != want {
+		t.Errorf("PostScript name = %q, want %q", got, want)
+	}
+	// the family comes from the CFF font program, not the German record
+	if got, want := font2.Names.Choose().Family, font.Names.Choose().Family; got != want {
 		t.Errorf("family name = %q, want %q", got, want)
 	}
-	if got, want := font2.Subfamily, "Regular"; got != want {
+	if got, want := font2.Names.Choose().Subfamily, "Regular"; got != want {
 		t.Errorf("subfamily = %q, want %q", got, want)
 	}
 }
@@ -689,8 +691,8 @@ func TestFontNameSkipsMalformedEntry6(t *testing.T) {
 // derived from the other names, so that the font can be written again.
 func TestFontNameDerivedOnRead(t *testing.T) {
 	for _, font := range []*sfnt.Font{debug.MakeVarFont(), debug.MakeSimpleFont()} {
-		font.FamilyName = "Foo"
-		font.Subfamily = "Bold"
+		font.Names.Windows.GetOrCreate("en-US").Family = "Foo"
+		font.Names.Windows.GetOrCreate("en-US").Subfamily = "Bold"
 		font1 := readBack(t, fontWithPostScriptName(t, font, ""))
 		if font1.FontName == "" {
 			t.Fatal("empty font name")
@@ -1087,8 +1089,8 @@ func TestWinMetricsRoundTrip(t *testing.T) {
 // read-write-read cycle is stable.
 func TestReadWWSNamesWithFlag(t *testing.T) {
 	font := debug.MakeSimpleFont()
-	font.WWSFamily = "Simple Text Caption"
-	font.WWSSubfamily = "Regular"
+	font.Names.Windows.GetOrCreate("en-US").WWSFamily = "Simple Text Caption"
+	font.Names.Windows.GetOrCreate("en-US").WWSSubfamily = "Regular"
 	data := editTables(t, font, func(tables map[string][]byte) {
 		info, err := os2.Read(bytes.NewReader(tables["OS/2"]))
 		if err != nil {
@@ -1107,10 +1109,45 @@ func TestReadWWSNamesWithFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	f2 := readBack(t, buf.Bytes())
-	want := []any{f1.IsWWS, f1.WWSFamily, f1.WWSSubfamily}
-	got := []any{f2.IsWWS, f2.WWSFamily, f2.WWSSubfamily}
+	f1Names := f1.Names.Choose()
+	want := []any{f1.IsWWS, f1Names.WWSFamily, f1Names.WWSSubfamily}
+	f2Names := f2.Names.Choose()
+	got := []any{f2.IsWWS, f2Names.WWSFamily, f2Names.WWSSubfamily}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("round trip failed (-want +got):\n%s", diff)
+	}
+}
+
+func TestSubsetLocalizedNames(t *testing.T) {
+	f := debug.MakeSimpleFont()
+	f.Names.Windows["zh-CN"] = &name.Table{
+		Family: "示例黑体", FullName: "示例黑体 常规", License: "许可",
+		Extra: map[name.ID]string{300: "替代字形"},
+	}
+	f.Names.Unicode.GetOrCreate("zh-Hant-HK").Family = "範例"
+	f.Names.Mac.GetOrCreate("de").Family = "Beispiel"
+	g := writeAndRead(t, f)
+	sub, err := g.Subset([]glyph.ID{0, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := writeAndRead(t, sub)
+	if diff := cmp.Diff(f.Names, back.Names); diff != "" {
+		t.Fatalf("subset names (-want +got):\n%s", diff)
+	}
+	sub.Names.Windows["zh-CN"].Extra[300] = "新字形"
+	delete(sub.Names.Mac, "de")
+	if diff := cmp.Diff(f.Names, g.Names); diff != "" {
+		t.Errorf("editing the subset changed the source (-want +got):\n%s", diff)
+	}
+}
+
+func TestNamesWithoutEnglish(t *testing.T) {
+	f := debug.MakeSimpleFont()
+	f.Names = name.Info{Windows: name.Tables{"zh-CN": {Family: "示例", FullName: "示例 常规"}}}
+	g := writeAndRead(t, writeAndRead(t, f))
+	if got := g.Names.Choose().Family; got != "示例" {
+		t.Errorf("family name = %q, want 示例", got)
 	}
 }
 
@@ -1127,7 +1164,7 @@ func encodeNames(t *testing.T, info *name.Info) []byte {
 // A font whose names do not fit into a "name" table cannot be written.
 func TestWriteNamesTooLarge(t *testing.T) {
 	font := debug.MakeSimpleFont()
-	font.Copyright = strings.Repeat("x", 40000)
+	font.Names.Windows.GetOrCreate("en-US").Copyright = strings.Repeat("x", 40000)
 	if _, err := font.Write(io.Discard); err == nil {
 		t.Error("oversized name table accepted")
 	}

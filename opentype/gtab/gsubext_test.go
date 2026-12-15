@@ -186,7 +186,7 @@ func exportFont(fontInfo *sfnt.Font, name string, in string) {
 	now := time.Now()
 	fontInfo.CreationTime = now
 	fontInfo.ModificationTime = now
-	fontInfo.SampleText = in
+	fontInfo.Names.Windows["en-US"].SampleText = in
 
 	fname := fmt.Sprintf("test%s.otf", name)
 	fd, err := os.Create(fname)

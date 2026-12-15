@@ -17,10 +17,10 @@ import (
 
 // styleOf returns the style name of f within its typographic family.
 func styleOf(f *sfnt.Font) string {
-	if f.TypographicSubfamily != "" {
-		return f.TypographicSubfamily
+	if f.Names.Choose().TypographicSubfamily != "" {
+		return f.Names.Choose().TypographicSubfamily
 	}
-	return f.Subfamily
+	return f.Names.Choose().Subfamily
 }
 
 // The style of an instance without a named instance is composed from the
@@ -312,7 +312,9 @@ func TestInstantiateStatStyleWriteRead(t *testing.T) {
 	if diff := cmp.Diff(namesOf(inst), namesOf(g)); diff != "" {
 		t.Errorf("round trip failed (-want +got):\n%s", diff)
 	}
-	if g.Subfamily == "" || g.FullName == "" {
-		t.Errorf("subfamily %q, full name %q: want both", g.Subfamily, g.FullName)
+	gNames := g.Names.Choose()
+	if gNames.Subfamily == "" || gNames.FullName == "" {
+		gNames := g.Names.Choose()
+		t.Errorf("subfamily %q, full name %q: want both", gNames.Subfamily, gNames.FullName)
 	}
 }

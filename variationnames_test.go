@@ -12,8 +12,72 @@ import (
 
 	"seehuhn.de/go/sfnt"
 	"seehuhn.de/go/sfnt/fvar"
+	"seehuhn.de/go/sfnt/internal/debug"
+	"seehuhn.de/go/sfnt/name"
 	"seehuhn.de/go/sfnt/parser"
 )
+
+func TestLocalizedInstance(t *testing.T) {
+	f := debug.MakeVarFont()
+	f.Fvar.Instances[0].NameID = 400
+	zh := f.Names.Windows.GetOrCreate("zh-CN")
+	zh.Family, zh.FullName = "示例", "示例 常规"
+	zh.Extra = map[name.ID]string{400: "粗窄体", 401: "其他"}
+	g, err := f.Instantiate(map[string]float64{"wght": 700, "wdth": 75})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := writeRead(t, g).Names.Windows["zh-CN"]
+	if got == nil || got.TypographicSubfamily != "粗窄体" || got.FullName != "示例 粗窄体" {
+		t.Fatalf("unexpected instance names: %v", got)
+	}
+	if diff := cmp.Diff(map[name.ID]string{401: "其他"}, got.Extra); diff != "" {
+		t.Errorf("instance extra names (-want +got):\n%s", diff)
+	}
+}
+
+func TestDefaultInstanceNames(t *testing.T) {
+	f := writeRead(t, debug.MakeVarFont())
+	f.Names.Windows["en-US"].TypographicSubfamily = "Regular"
+	f.Names.Windows["zh-CN"] = &name.Table{Subfamily: "常规", TypographicSubfamily: "标准"}
+	data := editTables(t, f, func(tables map[string][]byte) {
+		// The default instance and STAT fallback refer to standard names.
+		f.Fvar.Instances = []fvar.Instance{{Coordinates: []float64{400, 100}, NameID: 2, PostScriptNameID: 6}}
+		f.Stat.ElidedFallbackNameID = 17
+		tables["fvar"] = f.Fvar.Encode()
+		tables["STAT"] = f.Stat.Encode()
+	})
+	g := writeRead(t, readBack(t, data))
+	inst := g.Fvar.Instances[0]
+	if inst.PostScriptName != f.FontName {
+		t.Errorf("instance PostScript name = %q, want %q", inst.PostScriptName, f.FontName)
+	}
+	zh := g.Names.Windows["zh-CN"]
+	if zh == nil || zh.Get(name.ID(inst.NameID)) != "常规" || zh.Get(name.ID(g.Stat.ElidedFallbackNameID)) != "标准" {
+		t.Errorf("lost translated subfamily references: %v", zh)
+	}
+}
+
+// Both axes are called Weight in English, but their translations differ.
+func TestLocalizedVariationNames(t *testing.T) {
+	f := debug.MakeVarFont()
+	f.Fvar.Axes[0].NameID = 400
+	f.Stat.DesignAxes[0].NameID = 401
+	f.Names.Windows.GetOrCreate("de-DE").Extra = map[name.ID]string{
+		400: "Gewicht", 401: "Strichstärke",
+	}
+	g := writeRead(t, f)
+	de := g.Names.Windows["de-DE"]
+	if de == nil {
+		t.Fatal("lost German names")
+	}
+	if got := de.Get(name.ID(g.Fvar.Axes[0].NameID)); got != "Gewicht" {
+		t.Errorf("fvar axis: got %q, want Gewicht", got)
+	}
+	if got := de.Get(name.ID(g.Stat.DesignAxes[0].NameID)); got != "Strichstärke" {
+		t.Errorf("STAT axis: got %q, want Strichstärke", got)
+	}
+}
 
 // TestCanonicalizeVariationNamesPreservedIDCollision reconstructs a
 // malformed font where the "fvar" axis at index 0 stores name ID 256 but
